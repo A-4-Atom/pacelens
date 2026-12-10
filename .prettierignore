@@ -7,6 +7,4 @@ pnpm-lock.yaml
 *.ldz
 *.ldx
 *.svg
-LapScope – Session overview.html
-LAPSCOPE_PLAN.md
-PACELENS_PLAN.md
+docs/PACELENS_PLAN.md
