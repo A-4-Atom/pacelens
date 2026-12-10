@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+pnpm-lock.yaml
+*.ld
+*.ld.gz
+*.ldz
+*.ldx
+*.svg
+LapScope – Session overview.html
+LAPSCOPE_PLAN.md
+PACELENS_PLAN.md

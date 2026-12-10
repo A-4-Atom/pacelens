@@ -1,0 +1,12 @@
+@import "tailwindcss";
+@source "../../../packages/ui/src";
+
+.uplot .u-cursor-x {
+  border-right: 1.5px solid #e11d48;
+}
+
+@media (prefers-color-scheme: dark) {
+  .uplot .u-cursor-x {
+    border-right: 1.5px solid #fb7185;
+  }
+}

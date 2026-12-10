@@ -1,0 +1,95 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+const LARGE_DIR = resolve(import.meta.dirname, "../fixtures-large");
+const MONZA_LD = resolve(LARGE_DIR, "monza-honda_nsx_gt3_evo-6-2026.12.08-14.07.16.ld");
+const MONZA_LDX = resolve(LARGE_DIR, "monza-honda_nsx_gt3_evo-6-2026.12.08-14.07.16.ldx");
+
+test("loads real trimmed Monza sample session via Web Worker and verifies playback + guide", async ({
+  page,
+}) => {
+  await page.goto("http://127.0.0.1:4173/");
+  await expect(page.getByRole("heading", { name: /See where you lose time/i })).toBeVisible();
+
+  await page.getByRole("button", { name: "Try a sample session" }).click();
+  await page.waitForURL("**/session", { timeout: 15_000 });
+
+  await expect(page.getByRole("heading", { name: /Monza · NSX GT3 EVO/i })).toBeVisible();
+  await expect(page.getByText("2:03.157").first()).toBeVisible();
+  await expect(page.getByText(/Front-left bump stop is engaged/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Share (v0.2)" })).toBeDisabled();
+  await expect(page.locator("canvas").first()).toBeVisible();
+  await expect(page.locator(".uplot")).toHaveCount(3);
+
+  await page.getByRole("button", { name: "Speed" }).click();
+  await expect(page).toHaveURL(/mode=speed/);
+
+  const scrubber = page.getByRole("slider", { name: "Lap distance scrubber" });
+  const rateSelect = page.getByRole("combobox", { name: "Playback speed" });
+
+  // Verify 1x, 4x, and 10x playback all advance smoothly without stalling
+  await rateSelect.selectOption("1");
+  await page.getByRole("button", { name: "▶ Play" }).click();
+  await expect(page.getByRole("button", { name: "❚❚ Pause" })).toBeVisible();
+  const v0 = Number(await scrubber.inputValue());
+  await page.waitForTimeout(350);
+  const v1x = Number(await scrubber.inputValue());
+  expect(v1x).toBeGreaterThan(v0);
+
+  await rateSelect.selectOption("4");
+  await page.waitForTimeout(250);
+  const v4x = Number(await scrubber.inputValue());
+  expect(v4x).toBeGreaterThan(v1x);
+
+  await rateSelect.selectOption("10");
+  await page.waitForTimeout(250);
+  const v10x = Number(await scrubber.inputValue());
+  expect(v10x).toBeGreaterThan(v4x);
+
+  await page.getByRole("button", { name: "❚❚ Pause" }).click();
+  await expect(page.getByRole("button", { name: "▶ Play" })).toBeVisible();
+  const pausedVal = Number(await scrubber.inputValue());
+  await page.waitForTimeout(150);
+  expect(Number(await scrubber.inputValue())).toBe(pausedVal);
+
+  await page.goto("http://127.0.0.1:4173/help/record-acc-telemetry");
+  await expect(
+    page.getByRole("heading", { name: /How to record telemetry in Assetto Corsa Competizione/i }),
+  ).toBeVisible();
+});
+
+test("shows clear error alert when uploading an invalid .ld file", async ({ page }) => {
+  await page.goto("http://127.0.0.1:4173/");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "corrupt.ld",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from("not-a-valid-motec-ld-file"),
+  });
+
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText(/too short|Invalid|Unexpected/i);
+  await expect(page).toHaveURL("http://127.0.0.1:4173/");
+});
+
+test("parses full 20 MB Monza .ld and .ldx files and plays smoothly through slow corners", async ({
+  page,
+}) => {
+  test.skip(!existsSync(MONZA_LD) || !existsSync(MONZA_LDX), "Monza raw files not present");
+
+  await page.goto("http://127.0.0.1:4173/");
+  await page.locator('input[type="file"]').setInputFiles([MONZA_LD, MONZA_LDX]);
+  await page.waitForURL("**/session", { timeout: 15_000 });
+
+  await expect(page.getByRole("heading", { name: /Monza · NSX GT3 EVO/i })).toBeVisible();
+  await expect(page.getByText("2:03.157").first()).toBeVisible();
+  await expect(page.getByText(/Front-left bump stop is engaged/i)).toBeVisible();
+  await expect(page.locator(".uplot")).toHaveCount(3);
+
+  const scrubber = page.getByRole("slider", { name: "Lap distance scrubber" });
+  await scrubber.fill("140");
+  await page.getByRole("combobox", { name: "Playback speed" }).selectOption("1");
+  await page.getByRole("button", { name: "▶ Play" }).click();
+  await page.waitForTimeout(600);
+  expect(Number(await scrubber.inputValue())).toBeGreaterThan(143);
+});

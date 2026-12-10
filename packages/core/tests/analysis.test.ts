@@ -1,0 +1,150 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { describe, expect, it } from "vitest";
+import { analyzeSession } from "../src/index.js";
+
+const FIXTURES_DIR = resolve(import.meta.dirname, "../../../fixtures");
+const TRIMMED_LD_GZ = resolve(FIXTURES_DIR, "monza-sample.ldz");
+const TRIMMED_LDX = resolve(FIXTURES_DIR, "monza-sample.ldx");
+
+const LARGE_DIR = resolve(import.meta.dirname, "../../../fixtures-large");
+const MONZA_LD = resolve(LARGE_DIR, "monza-honda_nsx_gt3_evo-6-2026.12.08-14.07.16.ld");
+const MONZA_LDX = resolve(LARGE_DIR, "monza-honda_nsx_gt3_evo-6-2026.12.08-14.07.16.ldx");
+const HAS_MONZA = existsSync(MONZA_LD) && existsSync(MONZA_LDX);
+
+function buildSyntheticOvalLd(): { ld: Uint8Array; ldx: string } {
+  const hz = 20;
+  const lapSec = 30;
+  const totalSec = 65;
+  const n = totalSec * hz;
+  const specs = [
+    { name: "SPEED", unit: "m/s" },
+    { name: "THROTTLE", unit: "%" },
+    { name: "BRAKE", unit: "%" },
+    { name: "ROTY", unit: "rad/s" },
+    { name: "GEAR", unit: "no" },
+    { name: "G_LAT", unit: "m/s2" },
+    { name: "G_LON", unit: "m/s2" },
+  ];
+
+  const metaStart = 0x200;
+  const chSize = 124;
+  const dataStart = metaStart + specs.length * chSize;
+  const out = new Uint8Array(dataStart + specs.length * n * 4);
+  const dv = new DataView(out.buffer);
+  const writeStr = (off: number, max: number, s: string) => {
+    const enc = new TextEncoder().encode(s);
+    out.set(enc.subarray(0, max - 1), off);
+  };
+
+  dv.setUint32(0x00, 0x40, true);
+  dv.setUint32(0x08, metaStart, true);
+  dv.setUint32(0x0c, dataStart, true);
+  writeStr(0x5e, 16, "08/12/2026");
+  writeStr(0x7e, 16, "12:00:00");
+  writeStr(0xde, 64, "Test GT3");
+  writeStr(0x15e, 64, "test_oval");
+
+  let off = dataStart;
+  for (let c = 0; c < specs.length; c++) {
+    const spec = specs[c];
+    if (!spec) continue;
+    const ptr = metaStart + c * chSize;
+    dv.setUint32(ptr + 0x00, c > 0 ? metaStart + (c - 1) * chSize : 0, true);
+    dv.setUint32(ptr + 0x04, c + 1 < specs.length ? metaStart + (c + 1) * chSize : 0, true);
+    dv.setUint32(ptr + 0x08, off, true);
+    dv.setUint32(ptr + 0x0c, n, true);
+    dv.setUint16(ptr + 0x12, 7, true);
+    dv.setUint16(ptr + 0x14, 4, true);
+    dv.setUint16(ptr + 0x16, hz, true);
+    dv.setInt16(ptr + 0x1a, 1, true);
+    dv.setInt16(ptr + 0x1c, 1, true);
+    writeStr(ptr + 0x20, 32, spec.name);
+    writeStr(ptr + 0x48, 12, spec.unit);
+
+    for (let i = 0; i < n; i++) {
+      const t = i / hz;
+      const inBrake = (t >= 15 && t < 18) || (t >= 45 && t < 48);
+      let val = 0;
+      if (spec.name === "SPEED") val = inBrake ? 30 : 60;
+      else if (spec.name === "THROTTLE") val = inBrake ? 0 : 100;
+      else if (spec.name === "BRAKE") val = inBrake ? 90 : 0;
+      else if (spec.name === "ROTY") val = -(2 * Math.PI) / lapSec;
+      else if (spec.name === "GEAR") val = inBrake ? 2 : 5;
+      else if (spec.name === "G_LAT") val = 1.2;
+      else if (spec.name === "G_LON") val = inBrake ? -1.8 : 0.4;
+      dv.setFloat32(off + i * 4, val, true);
+    }
+    off += n * 4;
+  }
+
+  const ldx = `<?xml version="1.0"?>
+<LDXFile><Layers><Layer><MarkerBlock><MarkerGroup Name="Beacons">
+<Marker Time="5000000"/>
+<Marker Time="35000000"/>
+<Marker Time="64000000"/>
+</MarkerGroup></MarkerBlock></Layer><Details><String Id="Total Laps" Value="3"/></Details></Layers></LDXFile>`;
+
+  return { ld: out, ldx };
+}
+
+describe("analyzeSession", () => {
+  it("runs the full pipeline on synthetic 2-lap data", () => {
+    const { ld, ldx } = buildSyntheticOvalLd();
+    const session = analyzeSession(ld, ldx);
+
+    expect(session.schemaVersion).toBe(1);
+    expect(session.meta.venue).toBe("test_oval");
+    expect(session.meta.vehicle).toBe("Test GT3");
+    expect(session.laps).toHaveLength(2);
+    expect(session.stats.bestLapTimeMs).toBe(29_000);
+    expect(session.track.direction).toBe("clockwise");
+    expect(session.track.x[0]).toBeCloseTo(session.track.x[session.track.x.length - 1] ?? 999, 3);
+    expect(session.lapTraces[0]?.brakingZones.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("supports fallback lap detection when .ldx is omitted", () => {
+    const { ld } = buildSyntheticOvalLd();
+    const session = analyzeSession(ld);
+    expect(session.meta.hasLdx).toBe(false);
+    expect(session.laps.length).toBeGreaterThanOrEqual(1);
+    expect(session.laps.every((l) => l.approx)).toBe(true);
+  });
+
+  it("analyzes committed trimmed Monza fixture within budget and retains bump-stop insight", () => {
+    const ldBytes = gunzipSync(readFileSync(TRIMMED_LD_GZ));
+    const ldxBytes = readFileSync(TRIMMED_LDX);
+
+    const t0 = performance.now();
+    const session = analyzeSession(ldBytes, ldxBytes);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(1500);
+    expect(session.meta.venue).toBe("monza");
+    expect(session.meta.vehicle).toBe("NSX GT3 EVO");
+    expect(session.stats.timedLapCount).toBe(2);
+    expect(session.stats.bestLapTimeMs).toBe(123_157);
+    expect(session.stats.topSpeedKmh).toBeGreaterThanOrEqual(269);
+    expect(session.track.direction).toBe("clockwise");
+    expect(session.track.lengthM).toBeGreaterThan(5600);
+    expect(session.track.lengthM).toBeLessThan(5950);
+    expect(session.insights.some((i) => i.id === "bump-stops")).toBe(true);
+  });
+
+  it.skipIf(!HAS_MONZA)("produces validated full Monza Session within 1.5s budget", () => {
+    const ldBytes = readFileSync(MONZA_LD);
+    const ldxBytes = readFileSync(MONZA_LDX);
+
+    const t0 = performance.now();
+    const session = analyzeSession(ldBytes, ldxBytes);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(1500);
+    expect(session.stats.timedLapCount).toBe(5);
+    expect(session.stats.bestLapNumber).toBe(5);
+    expect(session.stats.bestLapTimeMs).toBe(123_157);
+    expect(session.lapTraces[3]?.brakingZones.length).toBeGreaterThanOrEqual(4);
+    expect(session.insights.some((i) => i.id === "bump-stops")).toBe(true);
+  });
+});
