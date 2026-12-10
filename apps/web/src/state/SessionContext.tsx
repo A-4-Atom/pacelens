@@ -9,9 +9,14 @@ export interface SessionState {
   ldxName: string | null;
   isParsing: boolean;
   error: string | null;
+  warning: string | null;
   loadFileList: (files: FileList | File[]) => Promise<boolean>;
   loadSampleSession: () => Promise<boolean>;
   clearSession: () => void;
+}
+
+function getTelemetryStem(fileName: string): string {
+  return fileName.replace(/\.(ldx?|ldz)$/i, "").toLowerCase();
 }
 
 const SessionContext = createContext<SessionState | null>(null);
@@ -22,6 +27,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [ldxName, setLdxName] = useState<string | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
   const requestIdRef = useRef(0);
@@ -82,6 +88,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       setIsParsing(true);
       setError(null);
+      setWarning(null);
 
       try {
         const [ldBuffer, ldxBuffer] = await Promise.all([
@@ -89,9 +96,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           ldxFile ? ldxFile.arrayBuffer() : Promise.resolve(null),
         ]);
         const parsed = await runInWorker(ldBuffer, ldxBuffer);
+        const warnings: string[] = [];
+        if (ldxFile && getTelemetryStem(ldFile.name) !== getTelemetryStem(ldxFile.name)) {
+          warnings.push(
+            `Selected files have different names (${ldFile.name} vs ${ldxFile.name}); verify they belong to the same session.`,
+          );
+        }
+        if (ldxFile && !parsed.meta.hasLdx) {
+          warnings.push(
+            `No valid lap beacons from ${ldxFile.name} matched this .ld recording; approximate yaw-based laps were used instead.`,
+          );
+        }
         setSession(parsed);
         setLdName(ldFile.name);
-        setLdxName(ldxFile?.name ?? null);
+        setLdxName(parsed.meta.hasLdx ? (ldxFile?.name ?? null) : null);
+        setWarning(warnings.length > 0 ? warnings.join(" ") : null);
         return true;
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to parse telemetry files.");
@@ -106,6 +125,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const loadSampleSession = useCallback(async (): Promise<boolean> => {
     setIsParsing(true);
     setError(null);
+    setWarning(null);
     try {
       const sample = await loadSampleTelemetryFiles();
       const parsed = await runInWorker(sample.ldBuffer, sample.ldxBuffer);
@@ -126,6 +146,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setLdName("");
     setLdxName(null);
     setError(null);
+    setWarning(null);
   }, []);
 
   return (
@@ -136,6 +157,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         ldxName,
         isParsing,
         error,
+        warning,
         loadFileList,
         loadSampleSession,
         clearSession,

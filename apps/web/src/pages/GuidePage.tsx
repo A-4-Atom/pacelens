@@ -44,6 +44,12 @@ export function GuidePage() {
               <code>.ldx</code> holds exact lap beacon timestamps) and drop them onto PaceLens.
             </li>
           </ol>
+          <p className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+            <strong>Why include the .ldx file?</strong> Without an <code>.ldx</code> file, PaceLens
+            estimates lap boundaries from ~360° of net yaw rotation. Those laps are marked{" "}
+            <code>~</code> (approximate), start/finish lines will not align with the track beacon,
+            and figure-8 layouts with near-zero net yaw will not split reliably.
+          </p>
         </article>
       </main>
     </div>

@@ -7,6 +7,8 @@ import { analyzeSession } from "../src/index.js";
 const FIXTURES_DIR = resolve(import.meta.dirname, "../../../fixtures");
 const TRIMMED_LD_GZ = resolve(FIXTURES_DIR, "monza-sample.ldz");
 const TRIMMED_LDX = resolve(FIXTURES_DIR, "monza-sample.ldx");
+const RBR_TRIMMED_LD_GZ = resolve(FIXTURES_DIR, "red-bull-ring-sample.ldz");
+const RBR_TRIMMED_LDX = resolve(FIXTURES_DIR, "red-bull-ring-sample.ldx");
 
 const LARGE_DIR = resolve(import.meta.dirname, "../../../fixtures-large");
 const MONZA_LD = resolve(LARGE_DIR, "monza-honda_nsx_gt3_evo-6-2026.12.08-14.07.16.ld");
@@ -112,7 +114,62 @@ describe("analyzeSession", () => {
     expect(session.laps.every((l) => l.approx)).toBe(true);
   });
 
-  it("analyzes committed trimmed Monza fixture within budget and retains bump-stop insight", () => {
+  it("falls back cleanly and marks hasLdx false when .ldx beacons exceed .ld duration", () => {
+    const { ld } = buildSyntheticOvalLd();
+    const mismatchedLdx = `<?xml version="1.0"?>
+<LDXFile><Layers><Layer><MarkerBlock><MarkerGroup Name="Beacons">
+<Marker Time="500000000"/>
+<Marker Time="620000000"/>
+</MarkerGroup></MarkerBlock></Layer></Layers></LDXFile>`;
+    const session = analyzeSession(ld, mismatchedLdx);
+    expect(session.meta.hasLdx).toBe(false);
+    expect(session.laps.every((l) => l.approx)).toBe(true);
+  });
+
+  it("uses singular grammar when only one lap loses significant time", () => {
+    const { ld, ldx } = buildSyntheticOvalLd();
+    // Make lap 1 shorter (28 s) and lap 2 longer (31 s) so lap 2 is the sole losing lap
+    const unevenLdx = ldx.replace('Time="35000000"', 'Time="33000000"');
+
+    const session = analyzeSession(ld, unevenLdx);
+    const timeLoss = session.insights.find((i) => i.id === "time-loss-segment");
+    expect(timeLoss).toBeDefined();
+    expect(timeLoss?.detail).toMatch(/^lap 2 loses up to /);
+  });
+
+  it("includes a flying-start leading lap when distance matches beacon laps within 3%", () => {
+    const { ld } = buildSyntheticOvalLd();
+    // Beacons at 30s and 60s: 0->30s (1,710m) matches 30->60s (1,710m) and starts at 60 m/s
+    const flyingStartLdx = `<?xml version="1.0"?>
+<LDXFile><Layers><Layer><MarkerBlock><MarkerGroup Name="Beacons">
+<Marker Time="30000000"/>
+<Marker Time="60000000"/>
+</MarkerGroup></MarkerBlock></Layer></Layers></LDXFile>`;
+    const session = analyzeSession(ld, flyingStartLdx);
+    expect(session.laps.map((l) => l.lapNumber)).toEqual([1, 2]);
+    expect(session.laps[0]?.startTimeS).toBe(0);
+    expect(session.laps[0]?.timeMs).toBe(30_000);
+    expect(session.laps[1]?.timeMs).toBe(30_000);
+  });
+
+  it("rejects a stationary pit-lane start even if leading distance is within 3%", () => {
+    const { ld } = buildSyntheticOvalLd();
+    const dv = new DataView(ld.buffer, ld.byteOffset, ld.byteLength);
+    const speedDataPtr = dv.getUint32(0x200 + 0x08, true);
+    // Set t = 0 speed sample to 0 m/s (stationary pit start)
+    dv.setFloat32(speedDataPtr, 0, true);
+
+    const pitStartLdx = `<?xml version="1.0"?>
+<LDXFile><Layers><Layer><MarkerBlock><MarkerGroup Name="Beacons">
+<Marker Time="30000000"/>
+<Marker Time="60000000"/>
+</MarkerGroup></MarkerBlock></Layer></Layers></LDXFile>`;
+    const session = analyzeSession(ld, pitStartLdx);
+    expect(session.laps.map((l) => l.lapNumber)).toEqual([2]);
+    expect(session.laps[0]?.startTimeS).toBe(30);
+  });
+
+  it("analyzes committed trimmed Monza fixture within 500ms budget and rejects 6.4s leading stub", () => {
     const ldBytes = gunzipSync(readFileSync(TRIMMED_LD_GZ));
     const ldxBytes = readFileSync(TRIMMED_LDX);
 
@@ -120,16 +177,40 @@ describe("analyzeSession", () => {
     const session = analyzeSession(ldBytes, ldxBytes);
     const elapsedMs = performance.now() - t0;
 
-    expect(elapsedMs).toBeLessThan(1500);
+    expect(elapsedMs).toBeLessThan(500);
     expect(session.meta.venue).toBe("monza");
     expect(session.meta.vehicle).toBe("NSX GT3 EVO");
     expect(session.stats.timedLapCount).toBe(2);
+    expect(session.laps.map((l) => l.lapNumber)).toEqual([2, 3]);
     expect(session.stats.bestLapTimeMs).toBe(123_157);
     expect(session.stats.topSpeedKmh).toBeGreaterThanOrEqual(269);
     expect(session.track.direction).toBe("clockwise");
     expect(session.track.lengthM).toBeGreaterThan(5600);
     expect(session.track.lengthM).toBeLessThan(5950);
     expect(session.insights.some((i) => i.id === "bump-stops")).toBe(true);
+  });
+
+  it("analyzes committed trimmed Red Bull Ring fixture within 500ms budget and recovers flying-start Lap 1", () => {
+    const ldBytes = gunzipSync(readFileSync(RBR_TRIMMED_LD_GZ));
+    const ldxBytes = readFileSync(RBR_TRIMMED_LDX);
+
+    const t0 = performance.now();
+    const session = analyzeSession(ldBytes, ldxBytes);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(500);
+    expect(session.meta.venue).toBe("red_bull_ring");
+    expect(session.meta.vehicle).toBe("NSX GT3 EVO");
+    expect(session.stats.timedLapCount).toBe(2);
+    expect(session.laps.map((l) => l.lapNumber)).toEqual([1, 2]);
+    expect(session.laps[0]?.timeMs).toBe(99_209);
+    expect(session.laps[1]?.timeMs).toBe(98_644);
+    expect(session.stats.bestLapNumber).toBe(2);
+    expect(session.stats.bestLapTimeMs).toBe(98_644);
+    expect(session.stats.topSpeedKmh).toBeGreaterThanOrEqual(235);
+    expect(session.track.direction).toBe("clockwise");
+    expect(session.track.lengthM).toBeGreaterThan(4200);
+    expect(session.track.lengthM).toBeLessThan(4400);
   });
 
   it.skipIf(!HAS_MONZA)("produces validated full Monza Session within 1.5s budget", () => {

@@ -3,6 +3,7 @@ import { decodeFloat16 } from "./float16.js";
 export const DEFAULT_MAX_LD_BYTES = 80 * 1024 * 1024;
 export const DEFAULT_MAX_CHANNELS = 512;
 export const DEFAULT_MAX_SAMPLES_PER_CHANNEL = 5_000_000;
+export const DEFAULT_MAX_TOTAL_SAMPLES = 25_000_000;
 
 const LD_MIN_HEADER_BYTES = 0x1a0;
 const LD_EXPECTED_MARKER = 0x40;
@@ -61,6 +62,7 @@ export interface ParseLdOptions {
   maxBytes?: number;
   maxChannels?: number;
   maxSamplesPerChannel?: number;
+  maxTotalSamples?: number;
 }
 
 const latin1Decoder = new TextDecoder("latin1");
@@ -184,6 +186,7 @@ export function parseLd(input: ArrayBuffer | Uint8Array, options: ParseLdOptions
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_LD_BYTES;
   const maxChannels = options.maxChannels ?? DEFAULT_MAX_CHANNELS;
   const maxSamplesPerChannel = options.maxSamplesPerChannel ?? DEFAULT_MAX_SAMPLES_PER_CHANNEL;
+  const maxTotalSamples = options.maxTotalSamples ?? DEFAULT_MAX_TOTAL_SAMPLES;
 
   const bytes = toUint8Array(input);
   if (bytes.byteLength > maxBytes) {
@@ -243,6 +246,7 @@ export function parseLd(input: ArrayBuffer | Uint8Array, options: ParseLdOptions
 
   const channels: LdChannel[] = [];
   const visited = new Set<number>();
+  let totalSamples = 0;
   let ptr = metaPtr;
 
   while (ptr !== 0) {
@@ -285,6 +289,14 @@ export function parseLd(input: ArrayBuffer | Uint8Array, options: ParseLdOptions
         `Channel "${name}" sampleCount (${sampleCount}) exceeds limit (${maxSamplesPerChannel})`,
       );
     }
+
+    if (totalSamples + sampleCount > maxTotalSamples) {
+      throw new LdParseError(
+        "SIZE_LIMIT_EXCEEDED",
+        `Total decoded samples (${totalSamples + sampleCount}) exceeds limit (${maxTotalSamples})`,
+      );
+    }
+    totalSamples += sampleCount;
 
     const sampleType = resolveSampleType(datatypeA, datasize);
     const requiredBytes = sampleCount * datasize;

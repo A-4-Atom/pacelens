@@ -145,7 +145,11 @@ function generateInsights(
       const startKm = ((worstStartIdx / (gridCount - 1)) * canonicalLengthM) / 1000;
       const endKm = (((worstStartIdx + windowSize) / (gridCount - 1)) * canonicalLengthM) / 1000;
       const lapList =
-        losingLaps.length > 0 ? `laps ${losingLaps.join(", ")} lose` : "other laps lose";
+        losingLaps.length === 1
+          ? `lap ${losingLaps[0]} loses`
+          : losingLaps.length > 1
+            ? `laps ${losingLaps.join(", ")} lose`
+            : "other laps lose";
       insights.push({
         id: "time-loss-segment",
         title: "Biggest swing",
@@ -155,7 +159,7 @@ function generateInsights(
     }
   }
 
-  // 2. ABS / TC intervention check
+  // 2. ABS intervention check (GT3 threshold braking commonly engages ABS 2–8% of a lap)
   const absCh = channels.byName.get("ABS");
   const absRates: number[] = [];
   for (const lap of segmented) {
@@ -170,7 +174,7 @@ function generateInsights(
         id: "abs-activity",
         title: "ABS activity",
         detail: `ABS is active for ${minAbs.toFixed(0)}–${maxAbs.toFixed(0)}% of each timed lap.`,
-        severity: maxAbs >= 5 ? "warn" : "info",
+        severity: maxAbs >= 10 ? "warn" : "info",
       });
     }
   }
@@ -343,7 +347,7 @@ export function analyzeSession(
       driver: ld.header.driver,
       date: ld.header.date,
       time: ld.header.time,
-      hasLdx: ldx !== null,
+      hasLdx: ldx !== null && segmented.some((l) => !l.approx),
       gridStepM,
       gridCount,
     },

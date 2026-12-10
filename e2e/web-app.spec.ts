@@ -1,7 +1,11 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 
+const FIXTURES_DIR = resolve(import.meta.dirname, "../fixtures");
+const TRIMMED_LDZ = resolve(FIXTURES_DIR, "monza-sample.ldz");
+const TRIMMED_LDX = resolve(FIXTURES_DIR, "monza-sample.ldx");
 const LARGE_DIR = resolve(import.meta.dirname, "../fixtures-large");
 const MONZA_LD = resolve(LARGE_DIR, "monza-honda_nsx_gt3_evo-6-2026.12.08-14.07.16.ld");
 const MONZA_LDX = resolve(LARGE_DIR, "monza-honda_nsx_gt3_evo-6-2026.12.08-14.07.16.ldx");
@@ -70,6 +74,31 @@ test("shows clear error alert when uploading an invalid .ld file", async ({ page
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByRole("alert")).toContainText(/too short|Invalid|Unexpected/i);
   await expect(page).toHaveURL("http://127.0.0.1:4173/");
+});
+
+test("shows mismatch warning when .ld and .ldx filenames differ", async ({ page }) => {
+  const ldBuffer = gunzipSync(readFileSync(TRIMMED_LDZ));
+  const ldxBuffer = readFileSync(TRIMMED_LDX);
+
+  await page.goto("http://127.0.0.1:4173/");
+  await page.locator('input[type="file"]').setInputFiles([
+    {
+      name: "monza-stint.ld",
+      mimeType: "application/octet-stream",
+      buffer: ldBuffer,
+    },
+    {
+      name: "other-session.ldx",
+      mimeType: "application/xml",
+      buffer: ldxBuffer,
+    },
+  ]);
+
+  await page.waitForURL("**/session", { timeout: 15_000 });
+  await expect(page.getByRole("status")).toContainText(
+    /Selected files have different names \(monza-stint\.ld vs other-session\.ldx\)/i,
+  );
+  await expect(page.getByRole("heading", { name: /Monza · NSX GT3 EVO/i })).toBeVisible();
 });
 
 test("parses full 20 MB Monza .ld and .ldx files and plays smoothly through slow corners", async ({

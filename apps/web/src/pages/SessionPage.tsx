@@ -47,7 +47,7 @@ function findTimePosition(timeS: Float32Array, targetTimeS: number): number {
 export function SessionPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { session, ldName, ldxName, clearSession } = useSession();
+  const { session, ldName, ldxName, warning, clearSession } = useSession();
 
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(4);
@@ -201,6 +201,14 @@ export function SessionPage() {
       />
 
       <main className="mx-auto grid max-w-6xl gap-3 px-3 py-4 pb-10">
+        {warning && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+          >
+            {warning}
+          </div>
+        )}
         <SessionSummaryCard
           venue={session.meta.venue}
           vehicle={session.meta.vehicle}

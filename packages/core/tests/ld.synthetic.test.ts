@@ -200,4 +200,49 @@ describe("parseLd synthetic & fuzz", () => {
       }
     }
   });
+
+  it("enforces total decoded-sample budget across channels to prevent memory amplification", () => {
+    const bytes = buildSyntheticLd([
+      {
+        name: "CH1",
+        freqHz: 20,
+        datatypeA: 7,
+        datasize: 4,
+        sampleCount: 10,
+        writeSample: (dv, off, i) => dv.setFloat32(off, i, true),
+      },
+      {
+        name: "CH2",
+        freqHz: 20,
+        datatypeA: 7,
+        datasize: 4,
+        sampleCount: 10,
+        writeSample: (dv, off, i) => dv.setFloat32(off, i, true),
+      },
+      {
+        name: "CH3",
+        freqHz: 20,
+        datatypeA: 7,
+        datasize: 4,
+        sampleCount: 10,
+        writeSample: (dv, off, i) => dv.setFloat32(off, i, true),
+      },
+    ]);
+
+    // Point all 3 channels at the first channel's data range (aliasing/amplification)
+    const dv = new DataView(bytes.buffer);
+    const ch1DataPtr = dv.getUint32(0x200 + 0x08, true);
+    dv.setUint32(0x200 + 124 + 0x08, ch1DataPtr, true);
+    dv.setUint32(0x200 + 2 * 124 + 0x08, ch1DataPtr, true);
+
+    expect(parseLd(bytes, { maxTotalSamples: 30 }).channels).toHaveLength(3);
+
+    try {
+      parseLd(bytes, { maxTotalSamples: 25 });
+      expect.unreachable("Expected SIZE_LIMIT_EXCEEDED");
+    } catch (err) {
+      expect(err).toBeInstanceOf(LdParseError);
+      expect((err as LdParseError).code).toBe("SIZE_LIMIT_EXCEEDED");
+    }
+  });
 });
