@@ -76,6 +76,7 @@ module api 'modules/api.bicep' = {
     location: location
     envName: caeName
     containerAppName: apiAppName
+    acrName: acr.outputs.registryName
     acrLoginServer: acr.outputs.loginServer
     apiImage: apiImage
     minReplicas: apiMinReplicas
@@ -84,7 +85,7 @@ module api 'modules/api.bicep' = {
     cosmosEndpoint: cosmos.outputs.cosmosEndpoint
     workspaceName: monitoring.outputs.workspaceName
     workspaceCustomerId: monitoring.outputs.workspaceCustomerId
-    appInsightsConnectionString: monitoring.outputs.appInsightsConnectionString
+    appInsightsName: appInsightsName
   }
 }
 
@@ -135,6 +136,10 @@ output acrName string = acr.outputs.registryName
 output acrLoginServer string = acr.outputs.loginServer
 output apiAppName string = api.outputs.containerAppName
 output apiUrl string = api.outputs.apiUrl
+output caeName string = caeName
+output workspaceName string = monitoring.outputs.workspaceName
+output workspaceCustomerId string = monitoring.outputs.workspaceCustomerId
+output appInsightsName string = appInsightsName
 output functionAppId string = functions.outputs.functionAppId
 output functionAppName string = functions.outputs.functionAppName
 output egTopicName string = egTopicName

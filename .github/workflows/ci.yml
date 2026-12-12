@@ -46,6 +46,12 @@ jobs:
       acrLoginServer: ${{ steps.bicep.outputs.acrLoginServer }}
       apiAppName: ${{ steps.bicep.outputs.apiAppName }}
       apiUrl: ${{ steps.bicep.outputs.apiUrl }}
+      caeName: ${{ steps.bicep.outputs.caeName }}
+      workspaceName: ${{ steps.bicep.outputs.workspaceName }}
+      workspaceCustomerId: ${{ steps.bicep.outputs.workspaceCustomerId }}
+      appInsightsName: ${{ steps.bicep.outputs.appInsightsName }}
+      storageAccountName: ${{ steps.bicep.outputs.storageAccountName }}
+      cosmosEndpoint: ${{ steps.bicep.outputs.cosmosEndpoint }}
       functionAppId: ${{ steps.bicep.outputs.functionAppId }}
       functionAppName: ${{ steps.bicep.outputs.functionAppName }}
       storageAccountId: ${{ steps.bicep.outputs.storageAccountId }}
@@ -80,6 +86,12 @@ jobs:
           echo "acrLoginServer=$(echo "$outputs" | jq -r .acrLoginServer.value)" >> "$GITHUB_OUTPUT"
           echo "apiAppName=$(echo "$outputs" | jq -r .apiAppName.value)" >> "$GITHUB_OUTPUT"
           echo "apiUrl=$(echo "$outputs" | jq -r .apiUrl.value)" >> "$GITHUB_OUTPUT"
+          echo "caeName=$(echo "$outputs" | jq -r .caeName.value)" >> "$GITHUB_OUTPUT"
+          echo "workspaceName=$(echo "$outputs" | jq -r .workspaceName.value)" >> "$GITHUB_OUTPUT"
+          echo "workspaceCustomerId=$(echo "$outputs" | jq -r .workspaceCustomerId.value)" >> "$GITHUB_OUTPUT"
+          echo "appInsightsName=$(echo "$outputs" | jq -r .appInsightsName.value)" >> "$GITHUB_OUTPUT"
+          echo "storageAccountName=$(echo "$outputs" | jq -r .storageAccountName.value)" >> "$GITHUB_OUTPUT"
+          echo "cosmosEndpoint=$(echo "$outputs" | jq -r .cosmosEndpoint.value)" >> "$GITHUB_OUTPUT"
           echo "functionAppId=$(echo "$outputs" | jq -r .functionAppId.value)" >> "$GITHUB_OUTPUT"
           echo "functionAppName=$(echo "$outputs" | jq -r .functionAppName.value)" >> "$GITHUB_OUTPUT"
           echo "storageAccountId=$(echo "$outputs" | jq -r .storageAccountId.value)" >> "$GITHUB_OUTPUT"
@@ -100,20 +112,29 @@ jobs:
       - name: Build, push, and update API Container App
         run: |
           RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"
+          WEB_ORIGIN="${{ vars.WEB_ORIGIN || 'https://ashy-forest-0d942c800.8.azurestaticapps.net' }}"
           ACR_NAME="${{ needs.deploy-infra.outputs.acrName }}"
           az acr login --name "$ACR_NAME"
           IMAGE="${{ needs.deploy-infra.outputs.acrLoginServer }}/pacelens-api:${{ github.sha }}"
           docker build -f apps/api/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
-          az containerapp registry set \
+          az deployment group create \
             --resource-group "$RG" \
-            --name "${{ needs.deploy-infra.outputs.apiAppName }}" \
-            --server "${{ needs.deploy-infra.outputs.acrLoginServer }}" \
-            --identity system
-          az containerapp update \
-            --resource-group "$RG" \
-            --name "${{ needs.deploy-infra.outputs.apiAppName }}" \
-            --image "$IMAGE"
+            --template-file infra/modules/api.bicep \
+            --parameters \
+              location="${{ needs.deploy-infra.outputs.location }}" \
+              envName="${{ needs.deploy-infra.outputs.caeName }}" \
+              containerAppName="${{ needs.deploy-infra.outputs.apiAppName }}" \
+              acrName="$ACR_NAME" \
+              acrLoginServer="${{ needs.deploy-infra.outputs.acrLoginServer }}" \
+              apiImage="$IMAGE" \
+              minReplicas=0 \
+              corsOrigin="$WEB_ORIGIN" \
+              storageAccountName="${{ needs.deploy-infra.outputs.storageAccountName }}" \
+              cosmosEndpoint="${{ needs.deploy-infra.outputs.cosmosEndpoint }}" \
+              workspaceName="${{ needs.deploy-infra.outputs.workspaceName }}" \
+              workspaceCustomerId="${{ needs.deploy-infra.outputs.workspaceCustomerId }}" \
+              appInsightsName="${{ needs.deploy-infra.outputs.appInsightsName }}"
 
   deploy-functions:
     needs: [check, deploy-infra]
@@ -128,12 +149,21 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @pacelens/functions...
       - run: pnpm --filter @pacelens/core build && pnpm --filter @pacelens/functions build
-      - name: Package Functions bundle
+      - name: Package Functions bundle (flat npm layout, no symlinks)
         run: |
-          pnpm --filter @pacelens/functions --prod deploy /tmp/func-raw
-          cp -rL /tmp/func-raw /tmp/func-deploy
-          rm -rf /tmp/func-deploy/node_modules/.pnpm
+          mkdir -p /tmp/func-pack /tmp/func-deploy
+          npm pack ./packages/core --pack-destination /tmp/func-pack --silent
+          export CORE_TGZ=$(ls /tmp/func-pack/*.tgz | head -n 1)
+          cp -r apps/functions/dist /tmp/func-deploy/dist
           cp apps/functions/host.json /tmp/func-deploy/host.json
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('apps/functions/package.json', 'utf8'));
+            pkg.dependencies['@pacelens/core'] = 'file:' + process.env.CORE_TGZ;
+            delete pkg.devDependencies;
+            fs.writeFileSync('/tmp/func-deploy/package.json', JSON.stringify(pkg, null, 2));
+          "
+          npm install --omit=dev --prefix /tmp/func-deploy --no-audit --no-fund
           PACELENS_STORAGE=azure AZURE_STORAGE_ACCOUNT_NAME=check COSMOS_ENDPOINT=https://check.documents.azure.com:443/ node -e "import('/tmp/func-deploy/dist/index.js').then(() => console.log('Functions bundle verified'))"
       - uses: azure/login@v2
         with:

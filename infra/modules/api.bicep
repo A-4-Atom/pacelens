@@ -1,6 +1,7 @@
 param location string
 param envName string
 param containerAppName string
+param acrName string
 param acrLoginServer string
 param apiImage string
 param minReplicas int = 0
@@ -9,10 +10,18 @@ param storageAccountName string
 param cosmosEndpoint string
 param workspaceName string
 param workspaceCustomerId string
-param appInsightsConnectionString string
+param appInsightsName string
 
 resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
   name: workspaceName
+}
+
+resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: appInsightsName
+}
+
+resource acr 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
+  name: acrName
 }
 
 resource managedEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
@@ -35,8 +44,6 @@ resource managedEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
-var useAcr = startsWith(apiImage, acrLoginServer)
-
 resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: containerAppName
   location: location
@@ -52,14 +59,19 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: 3001
         transport: 'http'
       }
-      registries: useAcr
-        ? [
-            {
-              server: acrLoginServer
-              identity: 'system'
-            }
-          ]
-        : []
+      registries: [
+        {
+          server: acrLoginServer
+          username: acr.listCredentials().username
+          passwordSecretRef: 'acr-password'
+        }
+      ]
+      secrets: [
+        {
+          name: 'acr-password'
+          value: acr.listCredentials().passwords[0].value
+        }
+      ]
     }
     template: {
       containers: [
@@ -78,7 +90,10 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'COSMOS_ENDPOINT', value: cosmosEndpoint }
             { name: 'COSMOS_DATABASE', value: 'pacelens' }
             { name: 'COSMOS_CONTAINER', value: 'sessions' }
-            { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsightsConnectionString }
+            {
+              name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
+              value: appInsights.properties.ConnectionString
+            }
           ]
         }
       ]
