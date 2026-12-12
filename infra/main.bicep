@@ -4,6 +4,7 @@ targetScope = 'resourceGroup'
 param envName string = 'dev'
 
 param location string = resourceGroup().location
+param cosmosLocation string = location
 param webOrigins array = [
   'http://localhost:5173'
   'http://localhost:4173'
@@ -48,7 +49,7 @@ module storage 'modules/storage.bicep' = {
 module cosmos 'modules/cosmos.bicep' = {
   name: 'cosmos-${envName}'
   params: {
-    location: location
+    location: cosmosLocation
     accountName: cosmosName
   }
 }
