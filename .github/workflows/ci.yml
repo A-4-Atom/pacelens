@@ -105,14 +105,11 @@ jobs:
           IMAGE="${{ needs.deploy-infra.outputs.acrLoginServer }}/pacelens-api:${{ github.sha }}"
           docker build -f apps/api/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
-          ACR_USER=$(az acr credential show -n "$ACR_NAME" --query username -o tsv)
-          ACR_PASS=$(az acr credential show -n "$ACR_NAME" --query "passwords[0].value" -o tsv)
           az containerapp registry set \
             --resource-group "$RG" \
             --name "${{ needs.deploy-infra.outputs.apiAppName }}" \
             --server "${{ needs.deploy-infra.outputs.acrLoginServer }}" \
-            --username "$ACR_USER" \
-            --password "$ACR_PASS"
+            --identity system
           az containerapp update \
             --resource-group "$RG" \
             --name "${{ needs.deploy-infra.outputs.apiAppName }}" \
@@ -133,8 +130,11 @@ jobs:
       - run: pnpm --filter @pacelens/core build && pnpm --filter @pacelens/functions build
       - name: Package Functions bundle
         run: |
-          pnpm --filter @pacelens/functions --prod deploy /tmp/func-deploy
+          pnpm --filter @pacelens/functions --prod deploy /tmp/func-raw
+          cp -rL /tmp/func-raw /tmp/func-deploy
+          rm -rf /tmp/func-deploy/node_modules/.pnpm
           cp apps/functions/host.json /tmp/func-deploy/host.json
+          PACELENS_STORAGE=azure AZURE_STORAGE_ACCOUNT_NAME=check COSMOS_ENDPOINT=https://check.documents.azure.com:443/ node -e "import('/tmp/func-deploy/dist/index.js').then(() => console.log('Functions bundle verified'))"
       - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -144,6 +144,22 @@ jobs:
         with:
           app-name: ${{ needs.deploy-infra.outputs.functionAppName }}
           package: /tmp/func-deploy
+      - name: Wait for Functions trigger sync
+        run: |
+          RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"
+          FUNC="${{ needs.deploy-infra.outputs.functionAppName }}"
+          FUNC_ID="${{ needs.deploy-infra.outputs.functionAppId }}"
+          az rest --method post --uri "https://management.azure.com${FUNC_ID}/syncfunctiontriggers?api-version=2023-12-01" || true
+          for i in $(seq 1 18); do
+            if az functionapp function show -g "$RG" -n "$FUNC" --function-name processTelemetryBlob >/dev/null 2>&1; then
+              echo "Function processTelemetryBlob is synced."
+              exit 0
+            fi
+            echo "Waiting for processTelemetryBlob trigger sync ($i/18)..."
+            sleep 5
+          done
+          echo "Timed out waiting for processTelemetryBlob trigger sync"
+          exit 1
       - name: Activate Event Grid subscription
         run: |
           RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"

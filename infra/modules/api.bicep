@@ -1,7 +1,6 @@
 param location string
 param envName string
 param containerAppName string
-param acrName string
 param acrLoginServer string
 param apiImage string
 param minReplicas int = 0
@@ -16,14 +15,16 @@ resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' exis
   name: workspaceName
 }
 
-resource acr 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
-  name: acrName
-}
-
 resource managedEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: envName
   location: location
   properties: {
+    workloadProfiles: [
+      {
+        name: 'Consumption'
+        workloadProfileType: 'Consumption'
+      }
+    ]
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
@@ -44,6 +45,7 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
   }
   properties: {
     managedEnvironmentId: managedEnv.id
+    workloadProfileName: 'Consumption'
     configuration: {
       ingress: {
         external: true
@@ -54,16 +56,7 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
         ? [
             {
               server: acrLoginServer
-              username: acr.listCredentials().username
-              passwordSecretRef: 'acr-password'
-            }
-          ]
-        : []
-      secrets: useAcr
-        ? [
-            {
-              name: 'acr-password'
-              value: acr.listCredentials().passwords[0].value
+              identity: 'system'
             }
           ]
         : []
