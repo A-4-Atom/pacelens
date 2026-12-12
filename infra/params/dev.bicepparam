@@ -1,7 +1,7 @@
 using '../main.bicep'
 
 param envName = 'dev'
-param location = 'indiasouthcentral'
+param location = 'eastasia'
 param apiMinReplicas = 0
 param webOrigins = [
   'http://localhost:5173'

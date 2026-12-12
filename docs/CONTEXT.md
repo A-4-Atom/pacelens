@@ -28,7 +28,7 @@
 
 - **Metadata DB:** Azure Cosmos DB serverless (DB `pacelens`, container `sessions`, partition key `/id`, 30-day `ttl`).
 - **IaC:** Bicep (`infra/`).
-- **Backend Azure region:** `indiasouthcentral` (Azure for Students allowed region; `rg-pacelens-prod` resource group is in `centralindia`).
+- **Backend Azure region:** `eastasia` (Azure for Students allowed region with Container Apps + Consumption Functions support, matching SWA control plane; `rg-pacelens-prod` resource group is in `centralindia`).
 - **Prod Container Apps `minReplicas`:** `0` (scale-to-zero; tunable later).
 - **Execution order:** Build and test full `v0.2` stack locally (`docker-compose.yml` + Azurite) first, then deploy Bicep + API + Functions to Azure at the end.
 
