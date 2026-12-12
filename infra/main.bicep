@@ -76,6 +76,7 @@ module api 'modules/api.bicep' = {
     location: location
     envName: caeName
     containerAppName: apiAppName
+    acrName: acr.outputs.registryName
     acrLoginServer: acr.outputs.loginServer
     apiImage: apiImage
     minReplicas: apiMinReplicas

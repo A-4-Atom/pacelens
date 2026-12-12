@@ -100,15 +100,19 @@ jobs:
       - name: Build, push, and update API Container App
         run: |
           RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"
-          az acr login --name "${{ needs.deploy-infra.outputs.acrName }}"
+          ACR_NAME="${{ needs.deploy-infra.outputs.acrName }}"
+          az acr login --name "$ACR_NAME"
           IMAGE="${{ needs.deploy-infra.outputs.acrLoginServer }}/pacelens-api:${{ github.sha }}"
           docker build -f apps/api/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
+          ACR_USER=$(az acr credential show -n "$ACR_NAME" --query username -o tsv)
+          ACR_PASS=$(az acr credential show -n "$ACR_NAME" --query "passwords[0].value" -o tsv)
           az containerapp registry set \
             --resource-group "$RG" \
             --name "${{ needs.deploy-infra.outputs.apiAppName }}" \
             --server "${{ needs.deploy-infra.outputs.acrLoginServer }}" \
-            --identity system
+            --username "$ACR_USER" \
+            --password "$ACR_PASS"
           az containerapp update \
             --resource-group "$RG" \
             --name "${{ needs.deploy-infra.outputs.apiAppName }}" \

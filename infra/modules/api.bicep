@@ -1,6 +1,7 @@
 param location string
 param envName string
 param containerAppName string
+param acrName string
 param acrLoginServer string
 param apiImage string
 param minReplicas int = 0
@@ -13,6 +14,10 @@ param appInsightsConnectionString string
 
 resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
   name: workspaceName
+}
+
+resource acr 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
+  name: acrName
 }
 
 resource managedEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
@@ -49,7 +54,16 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
         ? [
             {
               server: acrLoginServer
-              identity: 'system'
+              username: acr.listCredentials().username
+              passwordSecretRef: 'acr-password'
+            }
+          ]
+        : []
+      secrets: useAcr
+        ? [
+            {
+              name: 'acr-password'
+              value: acr.listCredentials().passwords[0].value
             }
           ]
         : []
