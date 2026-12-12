@@ -108,7 +108,13 @@ export function HomePage() {
             </button>
           </div>
           <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">
-            Files stay in your browser. Nothing is uploaded in v0.1.
+            Files stay in your browser until you click Share.{" "}
+            <Link
+              to="/privacy"
+              className="underline hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              Privacy &amp; retention
+            </Link>
           </p>
         </div>
 

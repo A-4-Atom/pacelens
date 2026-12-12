@@ -7,3 +7,4 @@ export * from "./laps/index.js";
 export * from "./track/index.js";
 export * from "./analysis/index.js";
 export * from "./schema/index.js";
+export * from "./codec/index.js";

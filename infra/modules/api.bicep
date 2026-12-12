@@ -1,0 +1,90 @@
+param location string
+param envName string
+param containerAppName string
+param acrLoginServer string
+param apiImage string
+param minReplicas int = 0
+param corsOrigin string
+param storageAccountName string
+param cosmosEndpoint string
+param workspaceName string
+param workspaceCustomerId string
+param appInsightsConnectionString string
+
+resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
+  name: workspaceName
+}
+
+resource managedEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
+  name: envName
+  location: location
+  properties: {
+    appLogsConfiguration: {
+      destination: 'log-analytics'
+      logAnalyticsConfiguration: {
+        customerId: workspaceCustomerId
+        sharedKey: logAnalytics.listKeys().primarySharedKey
+      }
+    }
+  }
+}
+
+var useAcr = startsWith(apiImage, acrLoginServer)
+
+resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
+  name: containerAppName
+  location: location
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    managedEnvironmentId: managedEnv.id
+    configuration: {
+      ingress: {
+        external: true
+        targetPort: 3001
+        transport: 'http'
+      }
+      registries: useAcr
+        ? [
+            {
+              server: acrLoginServer
+              identity: 'system'
+            }
+          ]
+        : []
+    }
+    template: {
+      containers: [
+        {
+          name: 'api'
+          image: apiImage
+          resources: {
+            cpu: json('0.25')
+            memory: '0.5Gi'
+          }
+          env: [
+            { name: 'PORT', value: '3001' }
+            { name: 'PACELENS_STORAGE', value: 'azure' }
+            { name: 'CORS_ORIGIN', value: corsOrigin }
+            { name: 'AZURE_STORAGE_ACCOUNT_NAME', value: storageAccountName }
+            { name: 'COSMOS_ENDPOINT', value: cosmosEndpoint }
+            { name: 'COSMOS_DATABASE', value: 'pacelens' }
+            { name: 'COSMOS_CONTAINER', value: 'sessions' }
+            { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsightsConnectionString }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: minReplicas
+        maxReplicas: 2
+      }
+    }
+  }
+}
+
+output containerAppId string = apiApp.id
+output containerAppName string = apiApp.name
+output principalId string = apiApp.identity.principalId
+output fqdn string = apiApp.properties.configuration.ingress.fqdn
+output apiUrl string = 'https://${apiApp.properties.configuration.ingress.fqdn}'

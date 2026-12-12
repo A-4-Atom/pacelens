@@ -1,10 +1,23 @@
 import type { SessionStats } from "@pacelens/core";
 import { formatLapTimeMs } from "./format.js";
 
+export type ShareStatus = "idle" | "uploading" | "processing" | "ready" | "failed";
+
 export interface SessionHeaderProps {
   ldName: string;
   ldxName: string | null;
   onNewSession: () => void;
+  shareAvailable?: boolean;
+  shareStatus?: ShareStatus;
+  shareUrl?: string | null;
+  shareError?: string | null;
+  copied?: boolean;
+  onShare?: () => void;
+  onCopyShareUrl?: () => void;
+  isSharedView?: boolean;
+  canDelete?: boolean;
+  isDeleting?: boolean;
+  onDelete?: () => void;
 }
 
 function formatVenueName(venue: string): string {
@@ -19,18 +32,44 @@ function formatVenueName(venue: string): string {
   return venue;
 }
 
-export function SessionHeader({ ldName, ldxName, onNewSession }: SessionHeaderProps) {
+export function SessionHeader({
+  ldName,
+  ldxName,
+  onNewSession,
+  shareAvailable = false,
+  shareStatus = "idle",
+  shareUrl = null,
+  shareError = null,
+  copied = false,
+  onShare,
+  onCopyShareUrl,
+  isSharedView = false,
+  canDelete = false,
+  isDeleting = false,
+  onDelete,
+}: SessionHeaderProps) {
+  const isSharingBusy = shareStatus === "uploading" || shareStatus === "processing";
+
   return (
     <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-        <div className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
-          Pace<span className="text-red-600 dark:text-red-500">Lens</span>
+        <div className="flex items-center gap-2.5">
+          <div className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
+            Pace<span className="text-red-600 dark:text-red-500">Lens</span>
+          </div>
+          {isSharedView && (
+            <span className="rounded-full border border-sky-300 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+              Shared link
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-1 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300">
-            <span className="text-emerald-600 dark:text-emerald-400">✓</span>
-            {ldName}
-          </span>
+          {ldName && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-1 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300">
+              <span className="text-emerald-600 dark:text-emerald-400">✓</span>
+              {ldName}
+            </span>
+          )}
           {ldxName ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-1 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300">
               <span className="text-emerald-600 dark:text-emerald-400">✓</span>
@@ -41,14 +80,68 @@ export function SessionHeader({ ldName, ldxName, onNewSession }: SessionHeaderPr
               No .ldx (approx laps)
             </span>
           )}
-          <button
-            type="button"
-            disabled
-            title="Share links arrive in v0.2 — in v0.1 all data stays in your browser"
-            className="cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500"
-          >
-            Share (v0.2)
-          </button>
+
+          {!isSharedView && shareStatus === "ready" && shareUrl ? (
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs dark:border-emerald-800 dark:bg-emerald-950/50">
+              <span className="font-semibold text-emerald-800 dark:text-emerald-300">Ready</span>
+              <a
+                href={shareUrl}
+                className="max-w-44 truncate font-mono text-[11px] text-emerald-700 underline dark:text-emerald-300"
+              >
+                {shareUrl}
+              </a>
+              <button
+                type="button"
+                onClick={onCopyShareUrl}
+                className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-200"
+              >
+                {copied ? "Copied" : "Copy link"}
+              </button>
+            </div>
+          ) : !isSharedView ? (
+            <button
+              type="button"
+              disabled={!shareAvailable || isSharingBusy}
+              onClick={onShare}
+              title={
+                shareAvailable
+                  ? "Upload telemetry and create a 30-day unlisted share link"
+                  : "Share backend is not configured (set VITE_API_BASE_URL)"
+              }
+              className={
+                shareAvailable && !isSharingBusy
+                  ? "rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                  : "cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500"
+              }
+            >
+              {shareStatus === "uploading"
+                ? "Uploading…"
+                : shareStatus === "processing"
+                  ? "Processing…"
+                  : "Share"}
+            </button>
+          ) : null}
+
+          {shareStatus === "failed" && shareError && (
+            <span
+              role="alert"
+              className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
+            >
+              {shareError}
+            </span>
+          )}
+
+          {isSharedView && canDelete && (
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={onDelete}
+              className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-900 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+            >
+              {isDeleting ? "Deleting…" : "Delete"}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onNewSession}

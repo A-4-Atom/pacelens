@@ -22,7 +22,13 @@ test("loads real trimmed Monza sample session via Web Worker and verifies playba
   await expect(page.getByRole("heading", { name: /Monza · NSX GT3 EVO/i })).toBeVisible();
   await expect(page.getByText("2:03.157").first()).toBeVisible();
   await expect(page.getByText(/Front-left bump stop is engaged/i)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Share (v0.2)" })).toBeDisabled();
+  const shareButton = page.getByRole("button", { name: "Share", exact: true });
+  await expect(shareButton).toBeVisible();
+  if (process.env.SHARE_E2E === "1") {
+    await expect(shareButton).toBeEnabled();
+  } else {
+    await expect(shareButton).toBeDisabled();
+  }
   await expect(page.locator("canvas").first()).toBeVisible();
   await expect(page.locator(".uplot")).toHaveCount(3);
 

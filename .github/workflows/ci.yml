@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   check:
@@ -27,7 +28,7 @@ jobs:
       - run: pnpm test
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:browser
-      - name: Upload web build artifact
+      - name: Upload web build artifact (v0.1 fallback)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
@@ -35,13 +36,146 @@ jobs:
           path: apps/web/dist
           retention-days: 1
 
-  deploy:
+  deploy-infra:
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    outputs:
+      location: ${{ steps.bicep.outputs.location }}
+      acrName: ${{ steps.bicep.outputs.acrName }}
+      acrLoginServer: ${{ steps.bicep.outputs.acrLoginServer }}
+      apiAppName: ${{ steps.bicep.outputs.apiAppName }}
+      apiUrl: ${{ steps.bicep.outputs.apiUrl }}
+      functionAppId: ${{ steps.bicep.outputs.functionAppId }}
+      functionAppName: ${{ steps.bicep.outputs.functionAppName }}
+      storageAccountId: ${{ steps.bicep.outputs.storageAccountId }}
+      egTopicName: ${{ steps.bicep.outputs.egTopicName }}
+      egSubName: ${{ steps.bicep.outputs.egSubName }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy Bicep infrastructure
+        id: bicep
+        run: |
+          RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"
+          WEB_ORIGIN="${{ vars.WEB_ORIGIN || 'https://ashy-forest-0d942c800.8.azurestaticapps.net' }}"
+          existing_image=$(az containerapp show -g "$RG" -n ca-pl-prod-api --query "properties.template.containers[0].image" -o tsv 2>/dev/null || true)
+          image_args=()
+          if [ -n "$existing_image" ]; then
+            image_args=(--parameters apiImage="$existing_image")
+          fi
+          outputs=$(az deployment group create \
+            --resource-group "$RG" \
+            --template-file infra/main.bicep \
+            --parameters infra/params/prod.bicepparam \
+            --parameters "webOrigins=[\"$WEB_ORIGIN\"]" \
+            "${image_args[@]}" \
+            --query properties.outputs -o json)
+          echo "location=$(echo "$outputs" | jq -r .location.value)" >> "$GITHUB_OUTPUT"
+          echo "acrName=$(echo "$outputs" | jq -r .acrName.value)" >> "$GITHUB_OUTPUT"
+          echo "acrLoginServer=$(echo "$outputs" | jq -r .acrLoginServer.value)" >> "$GITHUB_OUTPUT"
+          echo "apiAppName=$(echo "$outputs" | jq -r .apiAppName.value)" >> "$GITHUB_OUTPUT"
+          echo "apiUrl=$(echo "$outputs" | jq -r .apiUrl.value)" >> "$GITHUB_OUTPUT"
+          echo "functionAppId=$(echo "$outputs" | jq -r .functionAppId.value)" >> "$GITHUB_OUTPUT"
+          echo "functionAppName=$(echo "$outputs" | jq -r .functionAppName.value)" >> "$GITHUB_OUTPUT"
+          echo "storageAccountId=$(echo "$outputs" | jq -r .storageAccountId.value)" >> "$GITHUB_OUTPUT"
+          echo "egTopicName=$(echo "$outputs" | jq -r .egTopicName.value)" >> "$GITHUB_OUTPUT"
+          echo "egSubName=$(echo "$outputs" | jq -r .egSubName.value)" >> "$GITHUB_OUTPUT"
+
+  deploy-api:
+    needs: [check, deploy-infra]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Download web build artifact
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Build, push, and update API Container App
+        run: |
+          RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"
+          az acr login --name "${{ needs.deploy-infra.outputs.acrName }}"
+          IMAGE="${{ needs.deploy-infra.outputs.acrLoginServer }}/pacelens-api:${{ github.sha }}"
+          docker build -f apps/api/Dockerfile -t "$IMAGE" .
+          docker push "$IMAGE"
+          az containerapp registry set \
+            --resource-group "$RG" \
+            --name "${{ needs.deploy-infra.outputs.apiAppName }}" \
+            --server "${{ needs.deploy-infra.outputs.acrLoginServer }}" \
+            --identity system
+          az containerapp update \
+            --resource-group "$RG" \
+            --name "${{ needs.deploy-infra.outputs.apiAppName }}" \
+            --image "$IMAGE"
+
+  deploy-functions:
+    needs: [check, deploy-infra]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @pacelens/functions...
+      - run: pnpm --filter @pacelens/core build && pnpm --filter @pacelens/functions build
+      - name: Package Functions bundle
+        run: |
+          pnpm --filter @pacelens/functions --prod deploy /tmp/func-deploy
+          cp apps/functions/host.json /tmp/func-deploy/host.json
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ needs.deploy-infra.outputs.functionAppName }}
+          package: /tmp/func-deploy
+      - name: Activate Event Grid subscription
+        run: |
+          RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"
+          az deployment group create \
+            --resource-group "$RG" \
+            --template-file infra/modules/eventgrid.bicep \
+            --parameters \
+              location="${{ needs.deploy-infra.outputs.location }}" \
+              systemTopicName="${{ needs.deploy-infra.outputs.egTopicName }}" \
+              subscriptionName="${{ needs.deploy-infra.outputs.egSubName }}" \
+              storageAccountId="${{ needs.deploy-infra.outputs.storageAccountId }}" \
+              functionAppId="${{ needs.deploy-infra.outputs.functionAppId }}" \
+              deploySubscription=true
+
+  deploy-web:
+    needs: [check, deploy-infra]
+    if: always() && needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.deploy-infra.result == 'success' || needs.deploy-infra.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Build web with API URL (when backend deployed)
+        if: needs.deploy-infra.outputs.apiUrl != ''
+        env:
+          VITE_API_BASE_URL: ${{ needs.deploy-infra.outputs.apiUrl }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @pacelens/core build
+          pnpm --filter @pacelens/ui build
+          pnpm --filter @pacelens/web build
+      - name: Download v0.1 fallback web artifact (if backend not yet configured)
+        if: needs.deploy-infra.outputs.apiUrl == ''
         uses: actions/download-artifact@v4
         with:
           name: web-dist
@@ -54,3 +188,21 @@ jobs:
           action: "upload"
           app_location: "apps/web/dist"
           skip_app_build: true
+
+  smoke-test:
+    needs: [deploy-infra, deploy-api, deploy-functions, deploy-web]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @pacelens/tools...
+      - run: pnpm --filter @pacelens/core build && pnpm --filter @pacelens/tools build
+      - name: Run cloud share smoke test
+        env:
+          API_BASE_URL: ${{ needs.deploy-infra.outputs.apiUrl }}
+        run: node tools/dist/smoke-share.js

@@ -7,6 +7,8 @@ export interface SessionState {
   session: Session | null;
   ldName: string;
   ldxName: string | null;
+  rawLdBuffer: ArrayBuffer | null;
+  rawLdxBuffer: ArrayBuffer | null;
   isParsing: boolean;
   error: string | null;
   warning: string | null;
@@ -25,6 +27,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [ldName, setLdName] = useState<string>("");
   const [ldxName, setLdxName] = useState<string | null>(null);
+  const [rawLdBuffer, setRawLdBuffer] = useState<ArrayBuffer | null>(null);
+  const [rawLdxBuffer, setRawLdxBuffer] = useState<ArrayBuffer | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
@@ -41,6 +45,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       const worker = workerRef.current;
       const id = ++requestIdRef.current;
+
+      // Clone buffers before transferring so raw bytes remain available if the user clicks Share
+      const ldTransfer = ldBuffer.slice(0);
+      const ldxTransfer = ldxBuffer ? ldxBuffer.slice(0) : null;
 
       return new Promise<Session>((resolve, reject) => {
         const handleMessage = (event: MessageEvent<WorkerResponse>) => {
@@ -66,9 +74,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         worker.addEventListener("message", handleMessage);
         worker.addEventListener("error", handleError);
 
-        const transfer: Transferable[] = [ldBuffer];
-        if (ldxBuffer) transfer.push(ldxBuffer);
-        const req: WorkerRequest = { id, ldBuffer, ldxBuffer };
+        const transfer: Transferable[] = [ldTransfer];
+        if (ldxTransfer) transfer.push(ldxTransfer);
+        const req: WorkerRequest = { id, ldBuffer: ldTransfer, ldxBuffer: ldxTransfer };
         worker.postMessage(req, { transfer });
       });
     },
@@ -110,6 +118,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setSession(parsed);
         setLdName(ldFile.name);
         setLdxName(parsed.meta.hasLdx ? (ldxFile?.name ?? null) : null);
+        setRawLdBuffer(ldBuffer);
+        setRawLdxBuffer(ldxBuffer);
         setWarning(warnings.length > 0 ? warnings.join(" ") : null);
         return true;
       } catch (err) {
@@ -132,6 +142,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setSession(parsed);
       setLdName(sample.ldName);
       setLdxName(sample.ldxName);
+      setRawLdBuffer(sample.ldBuffer);
+      setRawLdxBuffer(sample.ldxBuffer);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load sample session.");
@@ -145,6 +157,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSession(null);
     setLdName("");
     setLdxName(null);
+    setRawLdBuffer(null);
+    setRawLdxBuffer(null);
     setError(null);
     setWarning(null);
   }, []);
@@ -155,6 +169,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         session,
         ldName,
         ldxName,
+        rawLdBuffer,
+        rawLdxBuffer,
         isParsing,
         error,
         warning,
