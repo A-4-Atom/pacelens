@@ -14,7 +14,7 @@ var storageBlobDelegatorRole = subscriptionResourceId(
 )
 var storageBlobDataOwnerRole = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
-  'b7e6dc6d-f1e8-4753-8033-0f276bb09554'
+  'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
 )
 var storageQueueDataContributorRole = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
