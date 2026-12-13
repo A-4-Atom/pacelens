@@ -12,6 +12,9 @@ param webOrigins array = [
 param apiMinReplicas int = 0
 param apiImage string = 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
 param deployEventGridSubscription bool = false
+param entraAuthority string = ''
+param entraClientId string = ''
+param entraAudience string = ''
 
 var suffix = take(uniqueString(resourceGroup().id, envName), 8)
 var storageName = 'stpl${envName}${suffix}'
@@ -86,6 +89,9 @@ module api 'modules/api.bicep' = {
     workspaceName: monitoring.outputs.workspaceName
     workspaceCustomerId: monitoring.outputs.workspaceCustomerId
     appInsightsName: appInsightsName
+    entraAuthority: entraAuthority
+    entraClientId: entraClientId
+    entraAudience: entraAudience
   }
 }
 
@@ -106,7 +112,6 @@ module rbac 'modules/rbac.bicep' = {
   params: {
     storageAccountName: storage.outputs.storageAccountName
     cosmosAccountName: cosmos.outputs.cosmosAccountName
-    registryName: acr.outputs.registryName
     apiPrincipalId: api.outputs.principalId
     functionPrincipalId: functions.outputs.principalId
   }

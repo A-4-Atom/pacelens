@@ -49,6 +49,7 @@ services:
       PORT: "3001"
       HOST: "0.0.0.0"
       PACELENS_STORAGE: "local"
+      PACELENS_AUTH: "local"
       AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
       AZURE_STORAGE_PUBLIC_BLOB_ENDPOINT: "http://127.0.0.1:10000"
       LOCAL_PROCESSOR_URL: "http://functions:80"
@@ -65,6 +66,7 @@ services:
       dockerfile: apps/web/Dockerfile
       args:
         VITE_API_BASE_URL: "http://127.0.0.1:3001"
+        VITE_AUTH_MODE: "local"
     ports:
       - "4173:4173"
     depends_on:

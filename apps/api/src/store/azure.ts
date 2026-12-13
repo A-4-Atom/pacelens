@@ -86,6 +86,26 @@ export class CosmosSessionStore implements SessionStore {
     }
   }
 
+  async replace(doc: SessionSummary): Promise<boolean> {
+    try {
+      await this.container.item(doc.id, doc.id).replace(doc);
+      return true;
+    } catch (err) {
+      if (isNotFoundError(err)) return false;
+      throw err;
+    }
+  }
+
+  async listByOwner(ownerId: string): Promise<SessionSummary[]> {
+    const { resources } = await this.container.items
+      .query<Record<string, unknown>>({
+        query: "SELECT * FROM c WHERE c.ownerId = @ownerId ORDER BY c.createdAt DESC",
+        parameters: [{ name: "@ownerId", value: ownerId }],
+      })
+      .fetchAll();
+    return resources.map((r) => SessionSummarySchema.parse(r));
+  }
+
   async delete(id: string): Promise<boolean> {
     try {
       await this.container.item(id, id).delete();
@@ -136,6 +156,45 @@ export class AzuriteBlobSessionStore implements SessionStore {
       if (isNotFoundError(err)) return null;
       throw err;
     }
+  }
+
+  async replace(doc: SessionSummary): Promise<boolean> {
+    await this.ensureContainer();
+    const blob = this.containerClient.getBlockBlobClient(`${doc.id}.json`);
+    if (!(await blob.exists())) return false;
+    const body = JSON.stringify(doc);
+    try {
+      await blob.upload(body, Buffer.byteLength(body), {
+        blobHTTPHeaders: { blobContentType: "application/json" },
+        conditions: { ifMatch: "*" },
+      });
+      return true;
+    } catch (err) {
+      const statusCode = (err as { statusCode?: unknown } | null)?.statusCode;
+      if (isNotFoundError(err) || statusCode === 412) return false;
+      throw err;
+    }
+  }
+
+  async listByOwner(ownerId: string): Promise<SessionSummary[]> {
+    await this.ensureContainer();
+    const results: SessionSummary[] = [];
+    for await (const item of this.containerClient.listBlobsFlat()) {
+      if (!item.name.endsWith(".json")) continue;
+      try {
+        const downloaded = await this.containerClient
+          .getBlockBlobClient(item.name)
+          .downloadToBuffer();
+        const parsed = SessionSummarySchema.safeParse(JSON.parse(downloaded.toString("utf8")));
+        if (parsed.success && parsed.data.ownerId === ownerId) {
+          results.push(parsed.data);
+        }
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+      }
+    }
+    results.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return results;
   }
 
   async delete(id: string): Promise<boolean> {

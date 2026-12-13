@@ -13,12 +13,15 @@
   "dependencies": {
     "@azure/cosmos": "^4.3.0",
     "@azure/identity": "^4.8.0",
+    "@azure/monitor-opentelemetry": "^1.21.0",
     "@azure/storage-blob": "^12.27.0",
     "@fastify/cors": "^11.0.0",
     "@fastify/helmet": "^13.0.1",
     "@fastify/rate-limit": "^10.2.2",
+    "@opentelemetry/api": "^1.10.0",
     "@pacelens/core": "workspace:*",
     "fastify": "^5.2.2",
+    "jose": "^6.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

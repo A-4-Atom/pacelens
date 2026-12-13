@@ -2,21 +2,30 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
+  type AuthUser,
   CURRENT_SESSION_SCHEMA,
+  ClaimSessionRequestSchema,
+  ClaimSessionResponseSchema,
   CreateSessionRequestSchema,
   CreateSessionResponseSchema,
   DEFAULT_SESSION_TTL_SECONDS,
   DeleteSessionRequestSchema,
+  DevLoginRequestSchema,
+  DevLoginResponseSchema,
+  MeResponseSchema,
+  MySessionsResponseSchema,
   SessionDataUrlResponseSchema,
   SessionStatusResponseSchema,
   type SessionSummary,
   toPublicSessionSummary,
 } from "@pacelens/core";
+import { AuthError, type AuthVerifier, NoopAuthVerifier } from "./auth/verifier.js";
 import type { ApiConfig } from "./config.js";
 import type { BlobStore, ProcessorNotifier, SessionStore } from "./store/types.js";
+import { setSessionSpanAttribute } from "./telemetry.js";
 
 const UuidParamSchema = z.object({
   id: z.uuid(),
@@ -27,6 +36,7 @@ export interface AppDeps {
   sessions: SessionStore;
   blobs: BlobStore;
   processorNotifier: ProcessorNotifier;
+  authVerifier?: AuthVerifier;
   logger?: boolean;
 }
 
@@ -41,10 +51,19 @@ function tokensMatch(token: string, expectedHashHex: string): boolean {
   return timingSafeEqual(actualBuf, expectedBuf);
 }
 
+function extractBearerToken(request: FastifyRequest): string | null {
+  const raw = request.headers.authorization;
+  if (typeof raw !== "string") return null;
+  const match = /^Bearer\s+(.+)$/i.exec(raw.trim());
+  return match?.[1]?.trim() || null;
+}
+
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { config, sessions, blobs, processorNotifier } = deps;
+  const authVerifier: AuthVerifier = deps.authVerifier ?? new NoopAuthVerifier();
 
   const app = Fastify({
+    trustProxy: true,
     logger: deps.logger ?? true,
     bodyLimit: 16 * 1024,
   });
@@ -63,17 +82,83 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       cb(new Error("Origin not allowed by CORS"), false);
     },
     methods: ["GET", "POST", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "x-delete-token"],
+    allowedHeaders: ["Content-Type", "x-delete-token", "Authorization"],
   });
 
   await app.register(rateLimit, {
     global: false,
   });
 
+  async function authenticateOptional(request: FastifyRequest): Promise<AuthUser | null> {
+    const token = extractBearerToken(request);
+    if (!token) return null;
+    return authVerifier.verifyBearerToken(token);
+  }
+
   app.get("/health", () => ({
     ok: true,
     storageMode: config.storageMode,
+    authMode: config.authMode,
   }));
+
+  if (config.authMode === "local" && authVerifier.signLocalToken) {
+    const signLocalToken = authVerifier.signLocalToken.bind(authVerifier);
+    app.post(
+      "/api/auth/dev-login",
+      {
+        config: {
+          rateLimit: {
+            max: config.rateLimitCreateMax,
+            timeWindow: "1 minute",
+          },
+        },
+      },
+      async (request, reply) => {
+        const parsed = DevLoginRequestSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return reply.code(400).send({
+            error: "Invalid login payload",
+            details: parsed.error.issues[0]?.message,
+          });
+        }
+        const res = await signLocalToken(parsed.data.email, parsed.data.name);
+        return reply.code(200).send(DevLoginResponseSchema.parse(res));
+      },
+    );
+  }
+
+  app.get("/api/me", async (request, reply) => {
+    let user: AuthUser | null;
+    try {
+      user = await authenticateOptional(request);
+    } catch (err) {
+      return reply
+        .code(401)
+        .send({ error: err instanceof AuthError ? err.message : "Unauthorized" });
+    }
+    if (!user) {
+      return reply.code(401).send({ error: "Authentication required" });
+    }
+    return reply.code(200).send(MeResponseSchema.parse({ user }));
+  });
+
+  app.get("/api/me/sessions", async (request, reply) => {
+    let user: AuthUser | null;
+    try {
+      user = await authenticateOptional(request);
+    } catch (err) {
+      return reply
+        .code(401)
+        .send({ error: err instanceof AuthError ? err.message : "Unauthorized" });
+    }
+    if (!user) {
+      return reply.code(401).send({ error: "Authentication required" });
+    }
+
+    const owned = await sessions.listByOwner(user.id);
+    const publicSessions = owned.map((doc) => toPublicSessionSummary(doc, user.id));
+    return reply.code(200).send(MySessionsResponseSchema.parse({ sessions: publicSessions }));
+  });
 
   app.post(
     "/api/sessions",
@@ -86,6 +171,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       },
     },
     async (request, reply) => {
+      let user: AuthUser | null;
+      try {
+        user = await authenticateOptional(request);
+      } catch (err) {
+        return reply
+          .code(401)
+          .send({ error: err instanceof AuthError ? err.message : "Unauthorized" });
+      }
+
       const parsedBody = CreateSessionRequestSchema.safeParse(request.body);
       if (!parsedBody.success) {
         return reply.code(400).send({
@@ -95,6 +189,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       }
 
       const sessionId = randomUUID();
+      setSessionSpanAttribute(sessionId);
       const deleteToken = randomBytes(32).toString("base64url");
       const deleteTokenHash = sha256Hex(deleteToken);
 
@@ -104,7 +199,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         status: "uploading",
         createdAt: new Date().toISOString(),
         ttl: DEFAULT_SESSION_TTL_SECONDS,
-        ownerId: null,
+        ownerId: user?.id ?? null,
         deleteTokenHash,
         meta: null,
         stats: null,
@@ -122,10 +217,70 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         deleteToken,
       });
 
-      request.log.info({ sessionId, hasLdx: parsedBody.data.hasLdx }, "Created share session");
+      request.log.info(
+        { sessionId, hasLdx: parsedBody.data.hasLdx, hasOwner: Boolean(user) },
+        "Created share session",
+      );
       return reply.code(201).send(response);
     },
   );
+
+  app.post("/api/sessions/:id/claim", async (request, reply) => {
+    let user: AuthUser | null;
+    try {
+      user = await authenticateOptional(request);
+    } catch (err) {
+      return reply
+        .code(401)
+        .send({ error: err instanceof AuthError ? err.message : "Unauthorized" });
+    }
+    if (!user) {
+      return reply.code(401).send({ error: "Authentication required" });
+    }
+
+    const params = UuidParamSchema.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: "Invalid session ID" });
+    }
+    setSessionSpanAttribute(params.data.id);
+
+    const parsedBody = ClaimSessionRequestSchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      return reply.code(400).send({ error: "Missing deleteToken" });
+    }
+
+    const doc = await sessions.get(params.data.id);
+    if (!doc) {
+      return reply.code(404).send({ error: "Session not found" });
+    }
+
+    if (!tokensMatch(parsedBody.data.deleteToken, doc.deleteTokenHash)) {
+      return reply.code(403).send({ error: "Invalid delete token" });
+    }
+
+    if (doc.ownerId !== null && doc.ownerId !== user.id) {
+      return reply.code(409).send({ error: "Session is already owned by another account" });
+    }
+
+    if (doc.ownerId === user.id) {
+      return reply
+        .code(200)
+        .send(ClaimSessionResponseSchema.parse({ session: toPublicSessionSummary(doc, user.id) }));
+    }
+
+    const updated: SessionSummary = { ...doc, ownerId: user.id };
+    const replaced = await sessions.replace(updated);
+    if (!replaced) {
+      return reply.code(404).send({ error: "Session not found" });
+    }
+
+    request.log.info({ sessionId: doc.id, ownerId: user.id }, "Claimed anonymous session");
+    return reply
+      .code(200)
+      .send(
+        ClaimSessionResponseSchema.parse({ session: toPublicSessionSummary(updated, user.id) }),
+      );
+  });
 
   app.get(
     "/api/sessions/:id/status",
@@ -142,6 +297,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (!params.success) {
         return reply.code(400).send({ error: "Invalid session ID" });
       }
+      setSessionSpanAttribute(params.data.id);
 
       const doc = await sessions.get(params.data.id);
       if (!doc) {
@@ -157,17 +313,26 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   );
 
   app.get("/api/sessions/:id", async (request, reply) => {
+    let user: AuthUser | null = null;
+    try {
+      user = await authenticateOptional(request);
+    } catch {
+      // Treat expired/stale bearer tokens on public summary GET as anonymous viewer
+      user = null;
+    }
+
     const params = UuidParamSchema.safeParse(request.params);
     if (!params.success) {
       return reply.code(400).send({ error: "Invalid session ID" });
     }
+    setSessionSpanAttribute(params.data.id);
 
     const doc = await sessions.get(params.data.id);
     if (!doc) {
       return reply.code(404).send({ error: "Session not found" });
     }
 
-    return reply.code(200).send(toPublicSessionSummary(doc));
+    return reply.code(200).send(toPublicSessionSummary(doc, user?.id ?? null));
   });
 
   app.get("/api/sessions/:id/data", async (request, reply) => {
@@ -175,6 +340,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!params.success) {
       return reply.code(400).send({ error: "Invalid session ID" });
     }
+    setSessionSpanAttribute(params.data.id);
 
     const doc = await sessions.get(params.data.id);
     if (!doc) {
@@ -197,6 +363,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!params.success) {
       return reply.code(400).send({ error: "Invalid session ID" });
     }
+    setSessionSpanAttribute(params.data.id);
 
     const doc = await sessions.get(params.data.id);
     if (!doc) {
@@ -220,6 +387,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!params.success) {
       return reply.code(400).send({ error: "Invalid session ID" });
     }
+    setSessionSpanAttribute(params.data.id);
+
+    let user: AuthUser | null = null;
+    const hasAuthHeader = typeof request.headers.authorization === "string";
+    if (hasAuthHeader) {
+      try {
+        user = await authenticateOptional(request);
+      } catch (err) {
+        return reply
+          .code(401)
+          .send({ error: err instanceof AuthError ? err.message : "Unauthorized" });
+      }
+    }
 
     const headerToken = request.headers["x-delete-token"];
     let deleteToken: string | undefined =
@@ -234,8 +414,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       }
     }
 
-    if (!deleteToken) {
-      return reply.code(401).send({ error: "Missing delete token" });
+    if (!user && !deleteToken) {
+      return reply.code(401).send({ error: "Missing delete token or authorization" });
     }
 
     const doc = await sessions.get(params.data.id);
@@ -243,14 +423,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(404).send({ error: "Session not found" });
     }
 
-    if (!tokensMatch(deleteToken, doc.deleteTokenHash)) {
-      return reply.code(403).send({ error: "Invalid delete token" });
+    const ownerAuthorized = Boolean(user && doc.ownerId !== null && doc.ownerId === user.id);
+    const tokenAuthorized = Boolean(deleteToken && tokensMatch(deleteToken, doc.deleteTokenHash));
+
+    if (!ownerAuthorized && !tokenAuthorized) {
+      return reply.code(403).send({ error: "Not authorized to delete this session" });
     }
 
     await blobs.deleteSessionBlobs(params.data.id);
     await sessions.delete(params.data.id);
 
-    request.log.info({ sessionId: params.data.id }, "Deleted shared session");
+    request.log.info(
+      { sessionId: params.data.id, deletedByOwner: ownerAuthorized },
+      "Deleted shared session",
+    );
     return reply.code(204).send();
   });
 

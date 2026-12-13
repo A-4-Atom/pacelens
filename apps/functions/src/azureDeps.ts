@@ -85,20 +85,35 @@ export function createAzureProcessorDeps(
     }
   }
 
-  async function upsertSession(doc: SessionSummary): Promise<void> {
+  async function replaceSessionIfExists(doc: SessionSummary): Promise<boolean> {
     if (cosmosContainer) {
-      await cosmosContainer.items.upsert(doc);
-      return;
+      try {
+        await cosmosContainer.item(doc.id, doc.id).replace(doc);
+        return true;
+      } catch (err) {
+        if (isNotFoundError(err)) return false;
+        throw err;
+      }
     }
 
-    if (!localSessionsContainer) return;
+    if (!localSessionsContainer) return false;
     await localSessionsContainer.createIfNotExists();
+    const blob = localSessionsContainer.getBlockBlobClient(`${doc.id}.json`);
+    if (!(await blob.exists())) {
+      return false;
+    }
     const body = JSON.stringify(doc);
-    await localSessionsContainer
-      .getBlockBlobClient(`${doc.id}.json`)
-      .upload(body, Buffer.byteLength(body), {
+    try {
+      await blob.upload(body, Buffer.byteLength(body), {
         blobHTTPHeaders: { blobContentType: "application/json" },
+        conditions: { ifMatch: "*" },
       });
+      return true;
+    } catch (err) {
+      const code = (err as { statusCode?: unknown; code?: unknown } | null)?.statusCode;
+      if (isNotFoundError(err) || code === 412) return false;
+      throw err;
+    }
   }
 
   async function listStuckUploadingSessions(cutoffIso: string): Promise<SessionSummary[]> {
@@ -168,6 +183,16 @@ export function createAzureProcessorDeps(
     });
   }
 
+  async function deleteProcessedBlob(sessionId: string): Promise<void> {
+    try {
+      for await (const blob of processedContainer.listBlobsFlat({ prefix: `${sessionId}/` })) {
+        await processedContainer.deleteBlob(blob.name, { deleteSnapshots: "include" });
+      }
+    } catch (err) {
+      if (!isNotFoundError(err)) throw err;
+    }
+  }
+
   async function deleteRawBlobs(sessionId: string): Promise<void> {
     try {
       for await (const blob of rawContainer.listBlobsFlat({ prefix: `${sessionId}/` })) {
@@ -180,10 +205,11 @@ export function createAzureProcessorDeps(
 
   return {
     getSession,
-    upsertSession,
+    replaceSessionIfExists,
     listStuckUploadingSessions,
     getRawBlob,
     uploadProcessedBlob,
+    deleteProcessedBlob,
     deleteRawBlobs,
     maxLdBytes: config.maxLdBytes,
     maxLdxBytes: config.maxLdxBytes,

@@ -55,6 +55,9 @@ export const PublicSessionSummarySchema = SessionSummarySchema.omit({
   ownerId: true,
   ttl: true,
   dataBlob: true,
+}).extend({
+  hasOwner: z.boolean().optional(),
+  isOwner: z.boolean().optional(),
 });
 export type PublicSessionSummary = z.infer<typeof PublicSessionSummarySchema>;
 
@@ -69,14 +72,64 @@ export const DeleteSessionRequestSchema = z.object({
 });
 export type DeleteSessionRequest = z.infer<typeof DeleteSessionRequestSchema>;
 
+export const AuthModeSchema = z.enum(["none", "local", "entra"]);
+export type AuthMode = z.infer<typeof AuthModeSchema>;
+
+export const AuthUserSchema = z.object({
+  id: z.string().min(1),
+  email: z.string().nullable(),
+  name: z.string().nullable(),
+  provider: z.string().nullable(),
+});
+export type AuthUser = z.infer<typeof AuthUserSchema>;
+
+export const MeResponseSchema = z.object({
+  user: AuthUserSchema,
+});
+export type MeResponse = z.infer<typeof MeResponseSchema>;
+
+export const MySessionsResponseSchema = z.object({
+  sessions: z.array(PublicSessionSummarySchema),
+});
+export type MySessionsResponse = z.infer<typeof MySessionsResponseSchema>;
+
+export const ClaimSessionRequestSchema = z.object({
+  deleteToken: z.string().min(1),
+});
+export type ClaimSessionRequest = z.infer<typeof ClaimSessionRequestSchema>;
+
+export const ClaimSessionResponseSchema = z.object({
+  session: PublicSessionSummarySchema,
+});
+export type ClaimSessionResponse = z.infer<typeof ClaimSessionResponseSchema>;
+
+export const DevLoginRequestSchema = z.object({
+  email: z.email(),
+  name: z.string().trim().min(1).max(80),
+});
+export type DevLoginRequest = z.infer<typeof DevLoginRequestSchema>;
+
+export const DevLoginResponseSchema = z.object({
+  token: z.string().min(1),
+  user: AuthUserSchema,
+});
+export type DevLoginResponse = z.infer<typeof DevLoginResponseSchema>;
+
 /** Strips internal and secret fields before returning a session summary to the browser. */
-export function toPublicSessionSummary(summary: SessionSummary): PublicSessionSummary {
+export function toPublicSessionSummary(
+  summary: SessionSummary,
+  viewerUserId?: string | null,
+): PublicSessionSummary {
   const {
     deleteTokenHash: _deleteTokenHash,
-    ownerId: _ownerId,
+    ownerId,
     ttl: _ttl,
     dataBlob: _dataBlob,
     ...publicFields
   } = summary;
-  return publicFields;
+  return {
+    ...publicFields,
+    hasOwner: ownerId !== null,
+    isOwner: Boolean(viewerUserId && ownerId === viewerUserId),
+  };
 }

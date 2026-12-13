@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { SessionHeader, type ShareStatus } from "@pacelens/ui";
@@ -10,11 +10,16 @@ import {
   triggerLocalProcessor,
   uploadRawGzippedBlob,
 } from "../api/shareClient.js";
+import { useAuth } from "../auth/AuthContext.js";
+import { AccountMenu } from "../components/AccountMenu.js";
 import { SessionViewer } from "../components/SessionViewer.js";
 import { useSession } from "../state/SessionContext.js";
 
+const PROCESSING_TIMEOUT_MS = 90_000;
+
 export function SessionPage() {
   const navigate = useNavigate();
+  const { getAccessToken } = useAuth();
   const { session, ldName, ldxName, rawLdBuffer, rawLdxBuffer, warning, clearSession } =
     useSession();
 
@@ -22,17 +27,46 @@ export function SessionPage() {
   const [sharedSessionId, setSharedSessionId] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
+
+  const isPolling = Boolean(sharedSessionId) && sharePhase === "processing" && !timedOut;
 
   const statusQuery = useQuery({
     queryKey: ["session-status", sharedSessionId],
     queryFn: () => fetchSessionStatus(sharedSessionId!),
-    enabled: Boolean(sharedSessionId) && sharePhase === "processing",
+    enabled: isPolling,
+    retry: 2,
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      if (status === "ready" || status === "failed") return false;
+      if (status === "ready" || status === "failed" || timedOut) return false;
       return 1000;
     },
   });
+
+  useEffect(() => {
+    if (sharePhase !== "processing") return;
+    const status = statusQuery.data?.status;
+    if (status === "ready" || status === "failed") return;
+
+    const timer = window.setTimeout(() => {
+      setTimedOut(true);
+      setSharePhase("failed");
+      setShareError("Processing timed out. Please try sharing again.");
+    }, PROCESSING_TIMEOUT_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [sharePhase, statusQuery.data?.status]);
+
+  useEffect(() => {
+    if (sharePhase === "processing" && statusQuery.isError) {
+      setSharePhase("failed");
+      setShareError(
+        statusQuery.error instanceof Error
+          ? statusQuery.error.message
+          : "Failed to check session processing status.",
+      );
+    }
+  }, [sharePhase, statusQuery.isError, statusQuery.error]);
 
   const resolvedShareStatus: ShareStatus =
     sharePhase === "processing" && statusQuery.data?.status === "ready"
@@ -62,10 +96,12 @@ export function SessionPage() {
     setSharePhase("uploading");
     setShareError(null);
     setCopied(false);
+    setTimedOut(false);
 
     try {
       const hasLdx = Boolean(rawLdxBuffer);
-      const created = await createShareSession(hasLdx);
+      const accessToken = await getAccessToken();
+      const created = await createShareSession(hasLdx, accessToken);
       saveDeleteToken(created.sessionId, created.deleteToken);
 
       // Upload .ldx first (if present) before .ld so Event Grid .ld.gz trigger finds it ready
@@ -127,6 +163,7 @@ export function SessionPage() {
           copied={copied}
           onShare={() => void handleShare()}
           onCopyShareUrl={() => void handleCopyShareUrl()}
+          accountSlot={<AccountMenu />}
           onNewSession={() => {
             clearSession();
             void navigate("/");

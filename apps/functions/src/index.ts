@@ -1,19 +1,23 @@
-import {
-  app,
-  type EventGridEvent,
-  type HttpRequest,
-  type InvocationContext,
-  type Timer,
-} from "@azure/functions";
-import { z } from "zod";
-import { createAzureProcessorDeps } from "./azureDeps.js";
-import { loadFunctionsConfig } from "./config.js";
+import type { EventGridEvent, HttpRequest, InvocationContext, Timer } from "@azure/functions";
 import type { ProcessorLogger } from "./deps.js";
-import {
-  cleanupStuckUploads,
-  extractSessionIdFromBlobSubject,
-  processSession,
-} from "./processSession.js";
+import { initFunctionsTelemetry } from "./telemetry.js";
+
+// Initialize OpenTelemetry before loading Azure Functions / SDK instrumentation targets.
+initFunctionsTelemetry("pacelens-functions");
+
+const [
+  { app },
+  { z },
+  { createAzureProcessorDeps },
+  { loadFunctionsConfig },
+  { cleanupStuckUploads, extractSessionIdFromBlobSubject, processSession },
+] = await Promise.all([
+  import("@azure/functions"),
+  import("zod"),
+  import("./azureDeps.js"),
+  import("./config.js"),
+  import("./processSession.js"),
+]);
 
 const UuidSchema = z.uuid();
 
@@ -75,3 +79,4 @@ export * from "./deps.js";
 export * from "./gunzipLimit.js";
 export * from "./memoryDeps.js";
 export * from "./processSession.js";
+export * from "./telemetry.js";

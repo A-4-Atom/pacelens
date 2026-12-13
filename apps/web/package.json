@@ -11,6 +11,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@azure/msal-browser": "^5.31.2",
     "@pacelens/core": "workspace:*",
     "@pacelens/ui": "workspace:*",
     "@tanstack/react-query": "^5.69.0",

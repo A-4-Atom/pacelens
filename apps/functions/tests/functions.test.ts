@@ -192,4 +192,25 @@ describe("@pacelens/functions processor", () => {
     expect((await deps.getSession(freshId))?.status).toBe("uploading");
     expect(deps.rawBlobs.has(`${freshId}/telemetry.ldx.gz`)).toBe(true);
   });
+
+  it("does not resurrect a session deleted mid-processing and cleans up processed blobs", async () => {
+    const deps = new InMemoryProcessorDeps();
+    await deps.upsertSession(makeUploadingSession());
+    deps.rawBlobs.set(`${SESSION_ID}/telemetry.ld.gz`, {
+      bytes: new Uint8Array(readFileSync(MONZA_LDZ)),
+    });
+
+    // Simulate user deleting the session right as the processed blob finishes uploading
+    const origUpload = deps.uploadProcessedBlob.bind(deps);
+    deps.uploadProcessedBlob = async (id, bytes) => {
+      await origUpload(id, bytes);
+      deps.sessions.delete(id);
+    };
+
+    const res = await processSession(SESSION_ID, deps);
+    expect(res).toEqual({ status: "skipped" });
+    expect(await deps.getSession(SESSION_ID)).toBeNull();
+    expect(deps.processedBlobs.size).toBe(0);
+    expect(deps.rawBlobs.size).toBe(0);
+  });
 });

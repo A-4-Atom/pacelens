@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import type { ProcessorDeps } from "./deps.js";
 import { SizeLimitError, gunzipWithLimit } from "./gunzipLimit.js";
+import { withSessionSpan } from "./telemetry.js";
 
 const SUBJECT_PATTERN = /(?:^|\/)([0-9a-fA-F-]{36})\/telemetry\.ld\.gz$/;
 const UuidSchema = z.uuid();
@@ -74,6 +75,10 @@ async function downloadAndGunzip(
   return gunzipWithLimit(stream, maxBytes);
 }
 
+async function cleanupDeletedSessionBlobs(deps: ProcessorDeps, sessionId: string): Promise<void> {
+  await Promise.allSettled([deps.deleteProcessedBlob(sessionId), deps.deleteRawBlobs(sessionId)]);
+}
+
 /**
  * Pure, idempotent telemetry processing pipeline shared by the Event Grid trigger
  * and local HTTP trigger (`POST /api/local/process/:id`).
@@ -82,100 +87,113 @@ export async function processSession(
   sessionId: string,
   deps: ProcessorDeps,
 ): Promise<ProcessSessionResult> {
-  const existing = await deps.getSession(sessionId);
-  if (!existing) {
-    deps.log?.warn("Session record not found; skipping processing", { sessionId });
-    return { status: "skipped" };
-  }
-
-  if (existing.status === "ready" && existing.dataBlob) {
-    deps.log?.info("Session already processed; skipping duplicate event", { sessionId });
-    return { status: "ready" };
-  }
-
-  await deps.upsertSession({
-    ...existing,
-    status: "processing",
-  });
-
-  try {
-    const ldBytes = await downloadAndGunzip(
-      deps,
-      sessionId,
-      "telemetry.ld.gz",
-      deps.maxLdBytes,
-      true,
-    );
-    if (!ldBytes) {
-      throw new Error("Missing raw telemetry.ld.gz");
+  return withSessionSpan("pacelens.processSession", sessionId, async () => {
+    const existing = await deps.getSession(sessionId);
+    if (!existing) {
+      deps.log?.warn("Session record not found; skipping processing", { sessionId });
+      return { status: "skipped" };
     }
 
-    const ldxBytes = await downloadAndGunzip(
-      deps,
-      sessionId,
-      "telemetry.ldx.gz",
-      deps.maxLdxBytes,
-      false,
-    );
+    if (existing.status === "ready" && existing.dataBlob) {
+      deps.log?.info("Session already processed; skipping duplicate event", { sessionId });
+      return { status: "ready" };
+    }
 
-    const session = analyzeSession(ldBytes, ldxBytes);
-    const encoded = encodeProcessedSession(session);
-    const gzipped = new Uint8Array(gzipSync(encoded));
-
-    await deps.uploadProcessedBlob(sessionId, gzipped);
-
-    const dataBlob = `processed/${sessionId}/session.bin`;
-    await deps.upsertSession({
-      id: existing.id,
-      schemaVersion: session.schemaVersion,
-      status: "ready",
-      createdAt: existing.createdAt,
-      ttl: existing.ttl,
-      ownerId: existing.ownerId,
-      deleteTokenHash: existing.deleteTokenHash,
-      meta: session.meta,
-      stats: session.stats,
-      laps: session.laps,
-      insights: session.insights,
-      dataBlob,
-    });
-
-    deps.log?.info("Processed telemetry session", {
-      sessionId,
-      laps: session.laps.length,
-      gzippedBytes: gzipped.byteLength,
-    });
-
-    return { status: "ready" };
-  } catch (err) {
-    const errorMessage = sanitizeErrorMessage(err);
-    deps.log?.error("Failed to process telemetry session", {
-      sessionId,
-      error: errorMessage,
-    });
-
-    await deps.upsertSession({
+    const markedProcessing = await deps.replaceSessionIfExists({
       ...existing,
-      status: "failed",
-      meta: null,
-      stats: null,
-      laps: null,
-      insights: null,
-      dataBlob: null,
-      error: errorMessage,
+      status: "processing",
     });
+    if (!markedProcessing) {
+      deps.log?.info("Session deleted before processing started; skipping", { sessionId });
+      await cleanupDeletedSessionBlobs(deps, sessionId);
+      return { status: "skipped" };
+    }
 
     try {
-      await deps.deleteRawBlobs(sessionId);
-    } catch (cleanupErr) {
-      deps.log?.warn("Failed to clean up invalid raw blobs", {
+      const ldBytes = await downloadAndGunzip(
+        deps,
         sessionId,
-        error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
-      });
-    }
+        "telemetry.ld.gz",
+        deps.maxLdBytes,
+        true,
+      );
+      if (!ldBytes) {
+        throw new Error("Missing raw telemetry.ld.gz");
+      }
 
-    return { status: "failed", error: errorMessage };
-  }
+      const ldxBytes = await downloadAndGunzip(
+        deps,
+        sessionId,
+        "telemetry.ldx.gz",
+        deps.maxLdxBytes,
+        false,
+      );
+
+      const session = analyzeSession(ldBytes, ldxBytes);
+      const encoded = encodeProcessedSession(session);
+      const gzipped = new Uint8Array(gzipSync(encoded));
+
+      await deps.uploadProcessedBlob(sessionId, gzipped);
+
+      const dataBlob = `processed/${sessionId}/session.bin`;
+      const savedReady = await deps.replaceSessionIfExists({
+        id: existing.id,
+        schemaVersion: session.schemaVersion,
+        status: "ready",
+        createdAt: existing.createdAt,
+        ttl: existing.ttl,
+        ownerId: existing.ownerId,
+        deleteTokenHash: existing.deleteTokenHash,
+        meta: session.meta,
+        stats: session.stats,
+        laps: session.laps,
+        insights: session.insights,
+        dataBlob,
+      });
+
+      if (!savedReady) {
+        deps.log?.info("Session deleted while processing; cleaning up blobs", { sessionId });
+        await cleanupDeletedSessionBlobs(deps, sessionId);
+        return { status: "skipped" };
+      }
+
+      deps.log?.info("Processed telemetry session", {
+        sessionId,
+        laps: session.laps.length,
+        gzippedBytes: gzipped.byteLength,
+      });
+
+      return { status: "ready" };
+    } catch (err) {
+      const errorMessage = sanitizeErrorMessage(err);
+      deps.log?.error("Failed to process telemetry session", {
+        sessionId,
+        error: errorMessage,
+      });
+
+      await deps.replaceSessionIfExists({
+        ...existing,
+        status: "failed",
+        meta: null,
+        stats: null,
+        laps: null,
+        insights: null,
+        dataBlob: null,
+        error: errorMessage,
+      });
+
+      try {
+        await deps.deleteRawBlobs(sessionId);
+      } catch (cleanupErr) {
+        deps.log?.warn("Failed to clean up invalid raw blobs", {
+          sessionId,
+          error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+        });
+      }
+
+      return { status: "failed", error: errorMessage };
+    }
+  });
 }
 
 const STUCK_UPLOAD_AGE_MS = 60 * 60 * 1000; // 1 hour
@@ -192,13 +210,15 @@ export async function cleanupStuckUploads(
 
   let cleaned = 0;
   for (const doc of stuck) {
-    await deps.upsertSession({
+    const updated = await deps.replaceSessionIfExists({
       ...doc,
       status: "failed",
       error: "Upload timed out before completion",
     });
     await deps.deleteRawBlobs(doc.id);
-    cleaned++;
+    if (updated) {
+      cleaned++;
+    }
   }
 
   if (cleaned > 0) {

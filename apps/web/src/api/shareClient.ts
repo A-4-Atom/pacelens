@@ -1,12 +1,20 @@
 import {
-  CreateSessionResponseSchema,
+  type ClaimSessionResponse,
+  ClaimSessionResponseSchema,
   type CreateSessionResponse,
-  PublicSessionSummarySchema,
+  CreateSessionResponseSchema,
+  type DevLoginResponse,
+  DevLoginResponseSchema,
+  type MeResponse,
+  MeResponseSchema,
+  type MySessionsResponse,
+  MySessionsResponseSchema,
   type PublicSessionSummary,
+  PublicSessionSummarySchema,
   type Session,
   SessionDataUrlResponseSchema,
-  SessionStatusResponseSchema,
   type SessionStatusResponse,
+  SessionStatusResponseSchema,
   decodeProcessedSession,
 } from "@pacelens/core";
 
@@ -53,6 +61,24 @@ export function removeDeleteToken(sessionId: string): void {
   }
 }
 
+export function listStoredDeleteTokens(): Array<{ sessionId: string; deleteToken: string }> {
+  const items: Array<{ sessionId: string; deleteToken: string }> = [];
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key || !key.startsWith(DELETE_TOKEN_PREFIX)) continue;
+      const sessionId = key.slice(DELETE_TOKEN_PREFIX.length);
+      const deleteToken = window.localStorage.getItem(key);
+      if (sessionId && deleteToken) {
+        items.push({ sessionId, deleteToken });
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return items;
+}
+
 export async function gzipArrayBuffer(buffer: ArrayBuffer): Promise<ArrayBuffer> {
   const cs = new CompressionStream("gzip");
   const compressedStream = new Blob([buffer]).stream().pipeThrough(cs);
@@ -81,10 +107,20 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
   return `${fallback} (${res.status})`;
 }
 
-export async function createShareSession(hasLdx: boolean): Promise<CreateSessionResponse> {
+function authHeaders(accessToken?: string | null): Record<string, string> {
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+}
+
+export async function createShareSession(
+  hasLdx: boolean,
+  accessToken?: string | null,
+): Promise<CreateSessionResponse> {
   const res = await fetch(`${requireApiBaseUrl()}/api/sessions`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(accessToken),
+    },
     body: JSON.stringify({ hasLdx }),
   });
   if (!res.ok) {
@@ -129,8 +165,13 @@ export async function fetchSessionStatus(sessionId: string): Promise<SessionStat
   return SessionStatusResponseSchema.parse(await res.json());
 }
 
-export async function fetchPublicSessionSummary(sessionId: string): Promise<PublicSessionSummary> {
-  const res = await fetch(`${requireApiBaseUrl()}/api/sessions/${encodeURIComponent(sessionId)}`);
+export async function fetchPublicSessionSummary(
+  sessionId: string,
+  accessToken?: string | null,
+): Promise<PublicSessionSummary> {
+  const res = await fetch(`${requireApiBaseUrl()}/api/sessions/${encodeURIComponent(sessionId)}`, {
+    headers: authHeaders(accessToken),
+  });
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, "Failed to load shared session"));
   }
@@ -155,15 +196,77 @@ export async function fetchProcessedSession(sessionId: string): Promise<Session>
   return decodeProcessedSession(decodedBuffer);
 }
 
-export async function deleteSharedSession(sessionId: string, deleteToken: string): Promise<void> {
+export async function deleteSharedSession(
+  sessionId: string,
+  deleteToken?: string | null,
+  accessToken?: string | null,
+): Promise<void> {
+  const headers: Record<string, string> = {
+    ...authHeaders(accessToken),
+  };
+  if (deleteToken) {
+    headers["x-delete-token"] = deleteToken;
+  }
   const res = await fetch(`${requireApiBaseUrl()}/api/sessions/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
-    headers: {
-      "x-delete-token": deleteToken,
-    },
+    headers,
   });
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, "Failed to delete shared session"));
   }
   removeDeleteToken(sessionId);
+}
+
+export async function devLogin(email: string, name: string): Promise<DevLoginResponse> {
+  const res = await fetch(`${requireApiBaseUrl()}/api/auth/dev-login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, name }),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, "Failed to sign in"));
+  }
+  return DevLoginResponseSchema.parse(await res.json());
+}
+
+export async function fetchMe(accessToken: string): Promise<MeResponse> {
+  const res = await fetch(`${requireApiBaseUrl()}/api/me`, {
+    headers: authHeaders(accessToken),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, "Failed to fetch user profile"));
+  }
+  return MeResponseSchema.parse(await res.json());
+}
+
+export async function fetchMySessions(accessToken: string): Promise<MySessionsResponse> {
+  const res = await fetch(`${requireApiBaseUrl()}/api/me/sessions`, {
+    headers: authHeaders(accessToken),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, "Failed to load your sessions"));
+  }
+  return MySessionsResponseSchema.parse(await res.json());
+}
+
+export async function claimSharedSession(
+  sessionId: string,
+  deleteToken: string,
+  accessToken: string,
+): Promise<ClaimSessionResponse> {
+  const res = await fetch(
+    `${requireApiBaseUrl()}/api/sessions/${encodeURIComponent(sessionId)}/claim`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders(accessToken),
+      },
+      body: JSON.stringify({ deleteToken }),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, "Failed to claim session"));
+  }
+  return ClaimSessionResponseSchema.parse(await res.json());
 }

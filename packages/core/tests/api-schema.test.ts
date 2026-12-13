@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  AuthUserSchema,
+  CURRENT_SESSION_SCHEMA,
+  ClaimSessionRequestSchema,
+  ClaimSessionResponseSchema,
   CreateSessionRequestSchema,
   CreateSessionResponseSchema,
-  CURRENT_SESSION_SCHEMA,
   DEFAULT_SESSION_TTL_SECONDS,
   DeleteSessionRequestSchema,
+  DevLoginRequestSchema,
+  DevLoginResponseSchema,
+  MeResponseSchema,
+  MySessionsResponseSchema,
   PublicSessionSummarySchema,
   SessionDataUrlResponseSchema,
   SessionStatusResponseSchema,
@@ -136,10 +143,51 @@ describe("v0.2 API and Cosmos schemas", () => {
 
     const publicSummary = toPublicSessionSummary(readyDoc);
     expect(PublicSessionSummarySchema.parse(publicSummary)).toEqual(publicSummary);
+    expect(publicSummary.hasOwner).toBe(false);
+    expect(publicSummary.isOwner).toBe(false);
     expect("deleteTokenHash" in publicSummary).toBe(false);
     expect("ownerId" in publicSummary).toBe(false);
     expect("ttl" in publicSummary).toBe(false);
     expect("dataBlob" in publicSummary).toBe(false);
+
+    const ownedSummary = toPublicSessionSummary({ ...readyDoc, ownerId: "user-1" }, "user-1");
+    expect(ownedSummary.hasOwner).toBe(true);
+    expect(ownedSummary.isOwner).toBe(true);
+  });
+
+  it("validates v0.3 auth, profile, claim, and my-sessions schemas", () => {
+    const user = AuthUserSchema.parse({
+      id: "user-123",
+      email: "driver@example.com",
+      name: "Alex Driver",
+      provider: "entra",
+    });
+    expect(MeResponseSchema.parse({ user }).user.id).toBe("user-123");
+    expect(ClaimSessionRequestSchema.parse({ deleteToken: "tok-1" })).toEqual({
+      deleteToken: "tok-1",
+    });
+    expect(DevLoginRequestSchema.parse({ email: "driver@example.com", name: "Alex" })).toEqual({
+      email: "driver@example.com",
+      name: "Alex",
+    });
+    expect(DevLoginResponseSchema.parse({ token: "jwt-token", user }).token).toBe("jwt-token");
+    expect(MySessionsResponseSchema.parse({ sessions: [] }).sessions).toEqual([]);
+    expect(
+      ClaimSessionResponseSchema.parse({
+        session: {
+          id: SAMPLE_UUID,
+          schemaVersion: CURRENT_SESSION_SCHEMA,
+          status: "uploading",
+          createdAt: "2026-12-12T10:00:00Z",
+          meta: null,
+          stats: null,
+          laps: null,
+          insights: null,
+          hasOwner: true,
+          isOwner: true,
+        },
+      }).session.isOwner,
+    ).toBe(true);
   });
 
   it("validates SessionDataUrlResponse and DeleteSessionRequest", () => {

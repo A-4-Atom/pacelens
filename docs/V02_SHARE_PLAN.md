@@ -1,20 +1,20 @@
 # PaceLens `v0.2` (Phase 4) — Shareable Sessions Implementation Plan
 
-> Self-contained execution plan for building and deploying `v0.2` shareable `/s/:id` sessions.  
-> Read [CONTEXT.md](CONTEXT.md), [architecture.svg](architecture.svg), and `.agents/skills/pacelens-azure-pipeline/SKILL.md` before starting.
+> Self-contained execution plan for building and deploying `v0.2` shareable `/s/:id` sessions (**Status: Complete & Live**).  
+> Read [CONTEXT.md](CONTEXT.md), [architecture.svg](architecture.svg), and `.agents/skills/pacelens-azure-pipeline/SKILL.md`.
 
 ---
 
 ## Locked Architectural Decisions
 
-| Decision                   | Choice                                         | Notes                                                                                                                                    |
-| -------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| **Metadata database**      | Azure Cosmos DB for NoSQL (**serverless**)     | DB `pacelens`, container `sessions`, partition key `/id`, 30-day `ttl` enabled                                                           |
-| **IaC tool**               | **Bicep**                                      | `infra/main.bicep` + `infra/modules/*` (`dev` & `prod` parameter files)                                                                  |
-| **Backend Azure region**   | **`centralindia`**                             | Same as `rg-pacelens-prod`; verify Azure for Students SKU/quota for Container Apps, Cosmos serverless, and Functions before provisioning |
-| **Prod API `minReplicas`** | **`0`**                                        | Scale-to-zero to preserve Student credits (~1–3 s cold start; tunable later)                                                             |
-| **Dev & deploy order**     | **Local stack first, Azure deploy at the end** | Build & E2E test with `docker-compose.yml` + Azurite before provisioning Azure resources                                                 |
-| **Auth scope**             | **None in `v0.2`**                             | Unguessable UUIDv4 IDs + hashed `deleteToken` (`v0.3` adds login & `My sessions`)                                                        |
+| Decision                   | Choice                                            | Notes                                                                                                                                   |
+| -------------------------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **Metadata database**      | Azure Cosmos DB for NoSQL (**serverless**)        | DB `pacelens`, container `sessions`, partition key `/id`, 30-day `ttl` enabled                                                          |
+| **IaC tool**               | **Bicep**                                         | `infra/main.bicep` + `infra/modules/*` (`dev` & `prod` parameter files)                                                                 |
+| **Backend Azure region**   | **`eastasia`** (+ **`indiasouthcentral`** Cosmos) | Student subscription policy disallowed `centralindia`; `eastasia` hosts compute/storage and `indiasouthcentral` hosts Cosmos serverless |
+| **Prod API `minReplicas`** | **`0`**                                           | Scale-to-zero to preserve Student credits (~1–3 s cold start; tunable later)                                                            |
+| **Dev & deploy order**     | **Local stack first, Azure deploy at the end**    | Build & E2E test with `docker-compose.yml` + Azurite before provisioning Azure resources                                                |
+| **Auth scope**             | **None in `v0.2`**                                | Unguessable UUIDv4 IDs + hashed `deleteToken` (`v0.3` adds login & `My sessions`)                                                       |
 
 ---
 

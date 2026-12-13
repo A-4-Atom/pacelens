@@ -3,10 +3,19 @@
     "rewrite": "/index.html",
     "exclude": ["/assets/*", "/*.png", "/*.svg", "/*.ico"]
   },
-  "responseOverrides": {
-    "404": {
-      "rewrite": "/index.html",
-      "statusCode": 200
+  "routes": [
+    {
+      "route": "/s/*",
+      "headers": {
+        "X-Robots-Tag": "noindex, nofollow"
+      }
     }
+  ],
+  "globalHeaders": {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://*.azurecontainerapps.io https://*.blob.core.windows.net https://*.ciamlogin.com https://*.b2clogin.com https://login.microsoftonline.com http://127.0.0.1:* http://localhost:*; frame-src 'self' https://*.ciamlogin.com https://*.b2clogin.com https://login.microsoftonline.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
   }
 }

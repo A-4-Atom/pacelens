@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   check:
@@ -39,6 +38,9 @@ jobs:
   deploy-infra:
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     outputs:
       location: ${{ steps.bicep.outputs.location }}
@@ -79,6 +81,10 @@ jobs:
             --template-file infra/main.bicep \
             --parameters infra/params/prod.bicepparam \
             --parameters "webOrigins=[\"$WEB_ORIGIN\"]" \
+            --parameters \
+              entraAuthority="${{ vars.ENTRA_AUTHORITY || '' }}" \
+              entraClientId="${{ vars.ENTRA_CLIENT_ID || '' }}" \
+              entraAudience="${{ vars.ENTRA_AUDIENCE || '' }}" \
             "${image_args[@]}" \
             --query properties.outputs -o json)
           echo "location=$(echo "$outputs" | jq -r .location.value)" >> "$GITHUB_OUTPUT"
@@ -101,6 +107,9 @@ jobs:
   deploy-api:
     needs: [check, deploy-infra]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,11 +143,17 @@ jobs:
               cosmosEndpoint="${{ needs.deploy-infra.outputs.cosmosEndpoint }}" \
               workspaceName="${{ needs.deploy-infra.outputs.workspaceName }}" \
               workspaceCustomerId="${{ needs.deploy-infra.outputs.workspaceCustomerId }}" \
-              appInsightsName="${{ needs.deploy-infra.outputs.appInsightsName }}"
+              appInsightsName="${{ needs.deploy-infra.outputs.appInsightsName }}" \
+              entraAuthority="${{ vars.ENTRA_AUTHORITY || '' }}" \
+              entraClientId="${{ vars.ENTRA_CLIENT_ID || '' }}" \
+              entraAudience="${{ vars.ENTRA_AUDIENCE || '' }}"
 
   deploy-functions:
     needs: [check, deploy-infra]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -219,6 +234,9 @@ jobs:
         if: needs.deploy-infra.outputs.apiUrl != ''
         env:
           VITE_API_BASE_URL: ${{ needs.deploy-infra.outputs.apiUrl }}
+          VITE_ENTRA_AUTHORITY: ${{ vars.VITE_ENTRA_AUTHORITY || vars.ENTRA_AUTHORITY || '' }}
+          VITE_ENTRA_CLIENT_ID: ${{ vars.VITE_ENTRA_CLIENT_ID || vars.ENTRA_CLIENT_ID || '' }}
+          VITE_ENTRA_API_SCOPE: ${{ vars.VITE_ENTRA_API_SCOPE || '' }}
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @pacelens/core build

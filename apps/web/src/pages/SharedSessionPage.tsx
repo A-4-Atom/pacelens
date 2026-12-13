@@ -1,28 +1,46 @@
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { SessionHeader } from "@pacelens/ui";
 import {
+  claimSharedSession,
   deleteSharedSession,
   fetchProcessedSession,
   fetchPublicSessionSummary,
   getDeleteToken,
   isShareConfigured,
 } from "../api/shareClient.js";
+import { useAuth } from "../auth/AuthContext.js";
+import { AccountMenu } from "../components/AccountMenu.js";
 import { SessionViewer } from "../components/SessionViewer.js";
 
 export function SharedSessionPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user, getAccessToken } = useAuth();
   const [deleted, setDeleted] = useState(false);
+
+  useEffect(() => {
+    const meta = document.createElement("meta");
+    meta.name = "robots";
+    meta.content = "noindex, nofollow";
+    document.head.appendChild(meta);
+    return () => {
+      meta.remove();
+    };
+  }, []);
 
   const sessionId = id ?? "";
   const deleteToken = sessionId ? getDeleteToken(sessionId) : null;
   const configured = isShareConfigured();
 
   const summaryQuery = useQuery({
-    queryKey: ["shared-summary", sessionId],
-    queryFn: () => fetchPublicSessionSummary(sessionId),
+    queryKey: ["shared-summary", sessionId, user?.id ?? "anon"],
+    queryFn: async () => {
+      const token = await getAccessToken();
+      return fetchPublicSessionSummary(sessionId, token);
+    },
     enabled: configured && Boolean(sessionId) && !deleted,
     retry: false,
     refetchInterval: (query) => {
@@ -39,15 +57,33 @@ export function SharedSessionPage() {
     retry: 1,
   });
 
+  const claimMutation = useMutation({
+    mutationFn: async () => {
+      const token = await getAccessToken();
+      if (!token || !deleteToken || !sessionId) {
+        throw new Error("Sign in with a local delete token to save this session.");
+      }
+      return claimSharedSession(sessionId, deleteToken, token);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["shared-summary", sessionId] }),
+        queryClient.invalidateQueries({ queryKey: ["my-sessions"] }),
+      ]);
+    },
+  });
+
   const deleteMutation = useMutation({
     mutationFn: async () => {
-      if (!sessionId || !deleteToken) {
-        throw new Error("Delete token not found in this browser.");
+      const token = await getAccessToken();
+      if (!sessionId || (!deleteToken && !token)) {
+        throw new Error("Delete token or owner account required.");
       }
-      await deleteSharedSession(sessionId, deleteToken);
+      await deleteSharedSession(sessionId, deleteToken, token);
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       setDeleted(true);
+      await queryClient.invalidateQueries({ queryKey: ["my-sessions"] });
     },
   });
 
@@ -137,6 +173,8 @@ export function SharedSessionPage() {
   }
 
   const session = dataQuery.data;
+  const canDelete = Boolean(deleteToken || summary.isOwner);
+  const canClaim = Boolean(user && deleteToken && summary.hasOwner === false);
 
   return (
     <SessionViewer
@@ -146,9 +184,10 @@ export function SharedSessionPage() {
           ldName={`${session.meta.venue || "session"}.ld`}
           ldxName={session.meta.hasLdx ? "Beacons (.ldx)" : null}
           isSharedView
-          canDelete={Boolean(deleteToken)}
+          canDelete={canDelete}
           isDeleting={deleteMutation.isPending}
           onDelete={() => deleteMutation.mutate()}
+          accountSlot={<AccountMenu />}
           onNewSession={() => void navigate("/")}
         />
       }
@@ -158,7 +197,24 @@ export function SharedSessionPage() {
             Unlisted share link · anyone with this URL can view it · expires automatically after 30
             days.
           </span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {canClaim && (
+              <button
+                type="button"
+                disabled={claimMutation.isPending}
+                onClick={() => claimMutation.mutate()}
+                className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {claimMutation.isPending ? "Saving…" : "Save to My sessions"}
+              </button>
+            )}
+            {claimMutation.isError && (
+              <span role="alert" className="font-medium text-red-600 dark:text-red-400">
+                {claimMutation.error instanceof Error
+                  ? claimMutation.error.message
+                  : "Failed to claim session"}
+              </span>
+            )}
             {deleteMutation.isError && (
               <span role="alert" className="font-medium text-red-600 dark:text-red-400">
                 {deleteMutation.error instanceof Error

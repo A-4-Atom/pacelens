@@ -28,6 +28,14 @@ export class InMemoryProcessorDeps implements ProcessorDeps {
     return Promise.resolve();
   }
 
+  replaceSessionIfExists(doc: SessionSummary): Promise<boolean> {
+    if (!this.sessions.has(doc.id)) {
+      return Promise.resolve(false);
+    }
+    this.sessions.set(doc.id, structuredClone(doc));
+    return Promise.resolve(true);
+  }
+
   listStuckUploadingSessions(cutoffIso: string): Promise<SessionSummary[]> {
     const out: SessionSummary[] = [];
     for (const doc of this.sessions.values()) {
@@ -56,6 +64,15 @@ export class InMemoryProcessorDeps implements ProcessorDeps {
       contentType: "application/octet-stream",
       contentEncoding: "gzip",
     });
+    return Promise.resolve();
+  }
+
+  deleteProcessedBlob(sessionId: string): Promise<void> {
+    for (const key of Array.from(this.processedBlobs.keys())) {
+      if (key.startsWith(`${sessionId}/`)) {
+        this.processedBlobs.delete(key);
+      }
+    }
     return Promise.resolve();
   }
 

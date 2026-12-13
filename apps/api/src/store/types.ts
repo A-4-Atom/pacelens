@@ -13,6 +13,8 @@ export interface ReadUrlResult {
 export interface SessionStore {
   create(doc: SessionSummary): Promise<void>;
   get(id: string): Promise<SessionSummary | null>;
+  replace(doc: SessionSummary): Promise<boolean>;
+  listByOwner(ownerId: string): Promise<SessionSummary[]>;
   delete(id: string): Promise<boolean>;
 }
 

@@ -23,6 +23,25 @@ export class InMemorySessionStore implements SessionStore {
     return Promise.resolve(found ? structuredClone(found) : null);
   }
 
+  replace(doc: SessionSummary): Promise<boolean> {
+    if (!this.items.has(doc.id)) {
+      return Promise.resolve(false);
+    }
+    this.items.set(doc.id, structuredClone(doc));
+    return Promise.resolve(true);
+  }
+
+  listByOwner(ownerId: string): Promise<SessionSummary[]> {
+    const out: SessionSummary[] = [];
+    for (const doc of this.items.values()) {
+      if (doc.ownerId === ownerId) {
+        out.push(structuredClone(doc));
+      }
+    }
+    out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return Promise.resolve(out);
+  }
+
   delete(id: string): Promise<boolean> {
     return Promise.resolve(this.items.delete(id));
   }

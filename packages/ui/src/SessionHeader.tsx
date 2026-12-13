@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { SessionStats } from "@pacelens/core";
 import { formatLapTimeMs } from "./format.js";
 
@@ -18,6 +19,7 @@ export interface SessionHeaderProps {
   canDelete?: boolean;
   isDeleting?: boolean;
   onDelete?: () => void;
+  accountSlot?: ReactNode;
 }
 
 function formatVenueName(venue: string): string {
@@ -47,6 +49,7 @@ export function SessionHeader({
   canDelete = false,
   isDeleting = false,
   onDelete,
+  accountSlot,
 }: SessionHeaderProps) {
   const isSharingBusy = shareStatus === "uploading" || shareStatus === "processing";
 
@@ -149,6 +152,7 @@ export function SessionHeader({
           >
             ＋ New session
           </button>
+          {accountSlot}
         </div>
       </div>
     </header>

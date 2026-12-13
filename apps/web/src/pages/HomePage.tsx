@@ -1,5 +1,6 @@
 import { type ChangeEvent, type DragEvent, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { AccountMenu } from "../components/AccountMenu.js";
 import { useSession } from "../state/SessionContext.js";
 
 export function HomePage() {
@@ -40,13 +41,14 @@ export function HomePage() {
           <Link to="/" className="text-lg font-extrabold tracking-tight">
             Pace<span className="text-red-600 dark:text-red-500">Lens</span>
           </Link>
-          <nav className="flex items-center gap-4 text-sm text-slate-600 dark:text-slate-300">
+          <nav className="flex flex-wrap items-center gap-3 text-sm text-slate-600 dark:text-slate-300">
             <Link
               to="/help/record-acc-telemetry"
               className="hover:text-slate-900 dark:hover:text-white"
             >
               Recording guide
             </Link>
+            <AccountMenu />
           </nav>
         </div>
       </header>
