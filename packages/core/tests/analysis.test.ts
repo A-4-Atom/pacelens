@@ -2,7 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { analyzeSession } from "../src/index.js";
+import {
+  analyzeSession,
+  analyzeSessionDepth,
+  buildCornerComparison,
+  computeLapDrivingStyle,
+  computeSessionConsistency,
+} from "../src/index.js";
 
 const FIXTURES_DIR = resolve(import.meta.dirname, "../../../fixtures");
 const TRIMMED_LD_GZ = resolve(FIXTURES_DIR, "monza-sample.ldz");
@@ -227,5 +233,49 @@ describe("analyzeSession", () => {
     expect(session.stats.bestLapTimeMs).toBe(123_157);
     expect(session.lapTraces[3]?.brakingZones.length).toBeGreaterThanOrEqual(4);
     expect(session.insights.some((i) => i.id === "bump-stops")).toBe(true);
+  });
+
+  it("computes corner time loss, driving style, consistency, and theoretical best lap on Monza fixture", () => {
+    const ldBytes = gunzipSync(readFileSync(TRIMMED_LD_GZ));
+    const ldxBytes = readFileSync(TRIMMED_LDX);
+    const session = analyzeSession(ldBytes, ldxBytes);
+
+    const bestLap = session.lapTraces.find((l) => l.lapNumber === session.stats.bestLapNumber)!;
+    const slowerLap = session.lapTraces.find((l) => l.lapNumber !== session.stats.bestLapNumber)!;
+
+    const style = computeLapDrivingStyle(bestLap);
+    const bucketSum =
+      style.fullThrottlePct + style.partialThrottlePct + style.brakingPct + style.coastingPct;
+    expect(bucketSum).toBeGreaterThan(99);
+    expect(bucketSum).toBeLessThan(101);
+    expect(style.fullThrottlePct).toBeGreaterThan(40);
+    expect(style.brakingPct).toBeGreaterThan(5);
+    expect(style.trailBrakingPct).toBeGreaterThan(0);
+    expect(style.maxLatG).toBeGreaterThan(1);
+    expect(style.maxBrakeG).toBeGreaterThan(0.5);
+
+    const corners = buildCornerComparison(slowerLap, bestLap, session.meta.gridStepM);
+    expect(corners.length).toBeGreaterThanOrEqual(4);
+    const totalDeltaS = corners.reduce((acc, c) => acc + c.deltaS, 0);
+    const expectedGapS = (slowerLap.timeMs - bestLap.timeMs) / 1000;
+    expect(Math.abs(totalDeltaS - expectedGapS)).toBeLessThan(0.15);
+
+    const consistency = computeSessionConsistency(
+      session.laps,
+      session.lapTraces,
+      session.stats.bestLapNumber,
+      session.meta.gridStepM,
+    );
+    expect(consistency.timedLapCount).toBe(2);
+    expect(consistency.consistencyPct).not.toBeNull();
+    expect(consistency.consistencyPct!).toBeGreaterThan(95);
+    expect(consistency.theoreticalBestMs).toBeLessThanOrEqual(consistency.bestLapTimeMs);
+    expect(consistency.potentialGainMs).toBe(
+      consistency.bestLapTimeMs - consistency.theoreticalBestMs,
+    );
+
+    const depth = analyzeSessionDepth(session, slowerLap.lapNumber);
+    expect(depth.drivingStyle?.lapNumber).toBe(slowerLap.lapNumber);
+    expect(depth.corners.length).toBe(corners.length);
   });
 });

@@ -1,15 +1,16 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import type { Session } from "@pacelens/core";
+import { analyzeSessionDepth, type Session } from "@pacelens/core";
 import {
+  CornerComparisonTable,
   InsightsList,
   LapTable,
   type MapColorMode,
   PlaybackControls,
+  SessionDepthCard,
   SessionSummaryCard,
   TraceCharts,
   TrackMap,
-  ZonesTable,
 } from "@pacelens/ui";
 
 function interpolateTime(timeS: Float32Array, pos: number): number {
@@ -58,7 +59,8 @@ export function SessionViewer({ session, header, banner, footerExtra }: SessionV
 
   const selectedLapParam = Number(searchParams.get("lap"));
   const modeParam = searchParams.get("mode");
-  const mode: MapColorMode = modeParam === "speed" ? "speed" : "inputs";
+  const mode: MapColorMode =
+    modeParam === "speed" ? "speed" : modeParam === "delta" ? "delta" : "inputs";
 
   const selectedLap = useMemo(() => {
     return (
@@ -78,6 +80,10 @@ export function SessionViewer({ session, header, banner, footerExtra }: SessionV
   }, [session]);
 
   const maxIdx = selectedLap ? Math.max(0, selectedLap.speedKmh.length - 1) : 0;
+  const depth = useMemo(
+    () => analyzeSessionDepth(session, selectedLap?.lapNumber),
+    [session, selectedLap?.lapNumber],
+  );
 
   const setLapNumber = useCallback(
     (lapNumber: number) => {
@@ -239,6 +245,17 @@ export function SessionViewer({ session, header, banner, footerExtra }: SessionV
               >
                 Speed
               </button>
+              <button
+                type="button"
+                onClick={() => setMode("delta")}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  mode === "delta"
+                    ? "border-red-600 bg-red-600 text-white"
+                    : "border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                }`}
+              >
+                Gain / loss
+              </button>
             </div>
 
             <TrackMap
@@ -309,11 +326,20 @@ export function SessionViewer({ session, header, banner, footerExtra }: SessionV
 
           <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900">
             <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Braking zones · Lap {selectedLap.lapNumber}
+              Corner &amp; braking breakdown · Lap {selectedLap.lapNumber}
             </h2>
-            <ZonesTable zones={selectedLap.brakingZones} />
+            <CornerComparisonTable
+              corners={depth.corners}
+              isBestLapSelected={selectedLap.lapNumber === bestLap.lapNumber}
+              onJumpToIdx={(idx) => {
+                setPlaying(false);
+                setCursorIdx(idx);
+              }}
+            />
           </section>
         </div>
+
+        <SessionDepthCard drivingStyle={depth.drivingStyle} consistency={depth.consistency} />
 
         <footer className="pt-2 text-center text-xs text-slate-500 dark:text-slate-400">
           Track map reconstructed from yaw rate and speed (ACC logs contain no GPS).

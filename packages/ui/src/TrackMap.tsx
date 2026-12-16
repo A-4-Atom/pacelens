@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { LapTrace, TrackOutline } from "@pacelens/core";
 
-export type MapColorMode = "inputs" | "speed";
+export type MapColorMode = "inputs" | "speed" | "delta";
 
 export interface TrackMapProps {
   track: TrackOutline;
@@ -89,6 +89,17 @@ export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: Track
       const goodColor = isDark ? "#34d36b" : "#1aa34a";
       const warnColor = isDark ? "#f2c230" : "#e0a100";
 
+      const stepM = track.lengthM / Math.max(1, n - 1);
+      const isBestSelected = selectedLap.lapNumber === bestLap.lapNumber;
+      const segDeltas = new Float32Array(Math.max(0, n - 1));
+      if (mode === "delta" && !isBestSelected) {
+        for (let i = 0; i < n - 1; i++) {
+          const dtSel = (selectedLap.timeS[i + 1] ?? 0) - (selectedLap.timeS[i] ?? 0);
+          const dtBest = (bestLap.timeS[i + 1] ?? 0) - (bestLap.timeS[i] ?? 0);
+          segDeltas[i] = dtSel - dtBest;
+        }
+      }
+
       ctx.clearRect(0, 0, rect.width, rect.height);
       ctx.lineWidth = 7;
       ctx.lineCap = "round";
@@ -103,6 +114,30 @@ export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: Track
           const br = selectedLap.brakePct[i] ?? 0;
           const th = selectedLap.throttlePct[i] ?? 0;
           ctx.strokeStyle = br > 10 ? badColor : th > 95 ? goodColor : warnColor;
+        } else if (mode === "delta") {
+          if (isBestSelected) {
+            ctx.strokeStyle = isDark ? "#64748b" : "#94a3b8";
+          } else {
+            const left = segDeltas[Math.max(0, i - 1)] ?? 0;
+            const mid = segDeltas[i] ?? 0;
+            const right = segDeltas[Math.min(segDeltas.length - 1, i + 1)] ?? 0;
+            const smoothed = (left + mid + right) / 3;
+            const deadzone = 0.00012 * stepM;
+            const fullScale = Math.max(0.001, 0.0016 * stepM);
+            if (Math.abs(smoothed) <= deadzone) {
+              ctx.strokeStyle = isDark ? "#64748b" : "#94a3b8";
+            } else if (smoothed < 0) {
+              const t = Math.min(1, -smoothed / fullScale);
+              ctx.strokeStyle = `hsl(142, ${Math.round(40 + 42 * t)}%, ${
+                isDark ? Math.round(58 - 10 * t) : Math.round(50 - 14 * t)
+              }%)`;
+            } else {
+              const t = Math.min(1, smoothed / fullScale);
+              ctx.strokeStyle = `hsl(356, ${Math.round(45 + 45 * t)}%, ${
+                isDark ? Math.round(64 - 8 * t) : Math.round(56 - 8 * t)
+              }%)`;
+            }
+          }
         } else {
           const v = selectedLap.speedKmh[i] ?? 0;
           const norm = Math.min(1, Math.max(0, (v - 50) / 220));
@@ -160,6 +195,18 @@ export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: Track
           <LegendDot color="#1aa34a" label="Full throttle" />
           <LegendDot color="#e0a100" label="Partial / coast" />
           <LegendDot color="#64748b" label="Best lap ghost" />
+        </div>
+      ) : mode === "delta" ? (
+        <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-500 dark:text-slate-400">
+          {selectedLap.lapNumber === bestLap.lapNumber ? (
+            <span>Viewing best lap (0.000 s delta) — pick another lap to compare gain/loss.</span>
+          ) : (
+            <>
+              <LegendDot color="#1aa34a" label="Gaining vs best" />
+              <LegendDot color="#64748b" label="Even" />
+              <LegendDot color="#e5262f" label="Losing vs best" />
+            </>
+          )}
         </div>
       ) : (
         <div className="mt-2 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">

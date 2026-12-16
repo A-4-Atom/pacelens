@@ -35,6 +35,14 @@ test("loads real trimmed Monza sample session via Web Worker and verifies playba
   await page.getByRole("button", { name: "Speed" }).click();
   await expect(page).toHaveURL(/mode=speed/);
 
+  await page.getByRole("button", { name: "Gain / loss" }).click();
+  await expect(page).toHaveURL(/mode=delta/);
+
+  await expect(page.getByText(/Driving style/i)).toBeVisible();
+  await expect(page.getByText(/Pace & consistency/i)).toBeVisible();
+  await expect(page.getByText("Theoretical best ~", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Corner & braking breakdown/i })).toBeVisible();
+
   const scrubber = page.getByRole("slider", { name: "Lap distance scrubber" });
   const rateSelect = page.getByRole("combobox", { name: "Playback speed" });
 
@@ -62,6 +70,18 @@ test("loads real trimmed Monza sample session via Web Worker and verifies playba
   const pausedVal = Number(await scrubber.inputValue());
   await page.waitForTimeout(150);
   expect(Number(await scrubber.inputValue())).toBe(pausedVal);
+
+  await page
+    .getByRole("button", { name: /^Lap \d+$/ })
+    .first()
+    .click();
+  await expect(page.getByRole("columnheader", { name: "Delta vs best" })).toBeVisible();
+  await page.getByRole("cell", { name: "Zone 1", exact: true }).click();
+  const zone1Val = Number(await scrubber.inputValue());
+  expect(zone1Val).toBeGreaterThan(0);
+  await page.getByRole("cell", { name: "Zone 2", exact: true }).click();
+  const zone2Val = Number(await scrubber.inputValue());
+  expect(zone2Val).toBeGreaterThan(zone1Val);
 
   await page.goto("http://127.0.0.1:4173/help/record-acc-telemetry");
   await expect(
