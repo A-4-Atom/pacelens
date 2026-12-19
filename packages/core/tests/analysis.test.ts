@@ -3,9 +3,11 @@ import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
+  alignLapToReferenceGrid,
   analyzeSession,
   analyzeSessionDepth,
   buildCornerComparison,
+  compareSessions,
   computeLapDrivingStyle,
   computeSessionConsistency,
 } from "../src/index.js";
@@ -277,5 +279,48 @@ describe("analyzeSession", () => {
     const depth = analyzeSessionDepth(session, slowerLap.lapNumber);
     expect(depth.drivingStyle?.lapNumber).toBe(slowerLap.lapNumber);
     expect(depth.corners.length).toBe(corners.length);
+  });
+
+  it("compares two sessions, aligns grids when lengths differ, and flags track mismatch", () => {
+    const monza = analyzeSession(
+      gunzipSync(readFileSync(TRIMMED_LD_GZ)),
+      readFileSync(TRIMMED_LDX),
+    );
+    const rbr = analyzeSession(
+      gunzipSync(readFileSync(RBR_TRIMMED_LD_GZ)),
+      readFileSync(RBR_TRIMMED_LDX),
+    );
+
+    const bestLap = monza.lapTraces.find((l) => l.lapNumber === monza.stats.bestLapNumber)!;
+    const slowerLap = monza.lapTraces.find((l) => l.lapNumber !== monza.stats.bestLapNumber)!;
+
+    // Same-track comparison (e.g. slower lap vs best lap as separate sessions)
+    const sameTrack = compareSessions(monza, monza, slowerLap.lapNumber, bestLap.lapNumber);
+    expect(sameTrack.venueMatch).toBe(true);
+    expect(sameTrack.lengthDiffM).toBe(0);
+    expect(sameTrack.lapDeltaMs).toBe(slowerLap.timeMs - bestLap.timeMs);
+    expect(sameTrack.corners.length).toBeGreaterThanOrEqual(4);
+    expect(sameTrack.styleA.lapNumber).toBe(slowerLap.lapNumber);
+    expect(sameTrack.styleB.lapNumber).toBe(bestLap.lapNumber);
+
+    // Cross-track alignment test (verifies grid resampling + mismatch detection)
+    const rbrBest = rbr.lapTraces.find((l) => l.lapNumber === rbr.stats.bestLapNumber)!;
+    const alignedRbr = alignLapToReferenceGrid(
+      rbrBest,
+      rbr.track.lengthM,
+      bestLap.speedKmh.length,
+      monza.track.lengthM,
+    );
+    expect(alignedRbr.speedKmh.length).toBe(bestLap.speedKmh.length);
+    expect(alignedRbr.timeS[0]).toBe(0);
+    expect(alignedRbr.timeS[alignedRbr.timeS.length - 1]).toBeCloseTo(
+      rbrBest.timeS[rbrBest.timeS.length - 1] ?? 0,
+      3,
+    );
+
+    const crossTrack = compareSessions(monza, rbr);
+    expect(crossTrack.venueMatch).toBe(false);
+    expect(crossTrack.lengthDiffPct).toBeGreaterThan(5);
+    expect(crossTrack.lapBAligned.speedKmh.length).toBe(crossTrack.lapA.speedKmh.length);
   });
 });

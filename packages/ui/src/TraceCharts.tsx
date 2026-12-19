@@ -2,6 +2,12 @@ import { type MutableRefObject, useEffect, useMemo, useRef } from "react";
 import uPlot from "uplot";
 import type { LapTrace } from "@pacelens/core";
 
+export interface TraceChartsCompareReference {
+  lap: LapTrace;
+  primaryLabel: string;
+  referenceLabel: string;
+}
+
 export interface TraceChartsProps {
   laps: LapTrace[];
   selectedLap: LapTrace;
@@ -9,6 +15,7 @@ export interface TraceChartsProps {
   gridStepM: number;
   cursorIdx: number;
   playing?: boolean;
+  compareReference?: TraceChartsCompareReference;
   onCursorChange: (idx: number, isExplicitScrub: boolean) => void;
 }
 
@@ -164,6 +171,7 @@ export function TraceCharts({
   gridStepM,
   cursorIdx,
   playing = false,
+  compareReference,
   onCursorChange,
 }: TraceChartsProps) {
   const n = selectedLap.speedKmh.length;
@@ -178,6 +186,9 @@ export function TraceCharts({
   }, [n, gridStepM]);
 
   const speedData = useMemo<uPlot.AlignedData>(() => {
+    if (compareReference) {
+      return [distX, compareReference.lap.speedKmh, selectedLap.speedKmh] as uPlot.AlignedData;
+    }
     const seriesArrays: ArrayLike<number>[] = [distX];
     for (const lap of laps) {
       if (lap.lapNumber !== selectedLap.lapNumber && lap.lapNumber !== bestLap.lapNumber) {
@@ -189,9 +200,25 @@ export function TraceCharts({
     }
     seriesArrays.push(selectedLap.speedKmh);
     return seriesArrays as uPlot.AlignedData;
-  }, [distX, laps, selectedLap, bestLap]);
+  }, [distX, laps, selectedLap, bestLap, compareReference]);
 
   const speedSeries = useMemo<uPlot.Series[]>(() => {
+    if (compareReference) {
+      return [
+        { label: "Distance" },
+        {
+          label: compareReference.referenceLabel,
+          stroke: "#0284c7",
+          width: 1.6,
+          dash: [5, 4],
+        },
+        {
+          label: compareReference.primaryLabel,
+          stroke: "#e11d48",
+          width: 2,
+        },
+      ];
+    }
     const list: uPlot.Series[] = [{ label: "Distance" }];
     for (const lap of laps) {
       if (lap.lapNumber !== selectedLap.lapNumber && lap.lapNumber !== bestLap.lapNumber) {
@@ -216,29 +243,66 @@ export function TraceCharts({
       width: 2,
     });
     return list;
-  }, [laps, selectedLap.lapNumber, bestLap.lapNumber]);
+  }, [laps, selectedLap.lapNumber, bestLap.lapNumber, compareReference]);
 
   const inputsData = useMemo<uPlot.AlignedData>(
-    () => [distX, selectedLap.brakePct, selectedLap.throttlePct],
-    [distX, selectedLap.brakePct, selectedLap.throttlePct],
+    () =>
+      compareReference
+        ? [
+            distX,
+            selectedLap.brakePct,
+            selectedLap.throttlePct,
+            compareReference.lap.brakePct,
+            compareReference.lap.throttlePct,
+          ]
+        : [distX, selectedLap.brakePct, selectedLap.throttlePct],
+    [distX, selectedLap.brakePct, selectedLap.throttlePct, compareReference],
   );
 
   const inputsSeries = useMemo<uPlot.Series[]>(
-    () => [
-      { label: "Distance" },
-      {
-        label: "Brake %",
-        stroke: "#e5262f",
-        fill: "rgba(229, 38, 47, 0.25)",
-        width: 1.4,
-      },
-      {
-        label: "Throttle %",
-        stroke: "#1aa34a",
-        width: 1.8,
-      },
-    ],
-    [],
+    () =>
+      compareReference
+        ? [
+            { label: "Distance" },
+            {
+              label: `${compareReference.primaryLabel} brake %`,
+              stroke: "#e5262f",
+              fill: "rgba(229, 38, 47, 0.22)",
+              width: 1.4,
+            },
+            {
+              label: `${compareReference.primaryLabel} throttle %`,
+              stroke: "#1aa34a",
+              width: 1.8,
+            },
+            {
+              label: `${compareReference.referenceLabel} brake %`,
+              stroke: "rgba(249, 115, 22, 0.7)",
+              width: 1.2,
+              dash: [4, 4],
+            },
+            {
+              label: `${compareReference.referenceLabel} throttle %`,
+              stroke: "rgba(6, 182, 212, 0.7)",
+              width: 1.3,
+              dash: [4, 4],
+            },
+          ]
+        : [
+            { label: "Distance" },
+            {
+              label: "Brake %",
+              stroke: "#e5262f",
+              fill: "rgba(229, 38, 47, 0.25)",
+              width: 1.4,
+            },
+            {
+              label: "Throttle %",
+              stroke: "#1aa34a",
+              width: 1.8,
+            },
+          ],
+    [compareReference],
   );
 
   const { deltaData, deltaSeries, deltaRange } = useMemo(() => {
@@ -249,15 +313,16 @@ export function TraceCharts({
     const zero = new Float32Array(n);
     arrays.push(zero);
     series.push({
-      label: "Best",
+      label: compareReference ? compareReference.referenceLabel : "Best",
       stroke: "rgba(148, 163, 184, 0.6)",
       width: 1,
     });
 
+    const refLap = compareReference ? compareReference.lap : bestLap;
     const computeDelta = (lap: LapTrace) => {
       const d = new Float32Array(n);
       for (let i = 0; i < n; i++) {
-        const diff = (lap.timeS[i] ?? 0) - (bestLap.timeS[i] ?? 0);
+        const diff = (lap.timeS[i] ?? 0) - (refLap.timeS[i] ?? 0);
         d[i] = diff;
         const abs = Math.abs(diff);
         if (abs > maxAbs) maxAbs = abs;
@@ -265,24 +330,33 @@ export function TraceCharts({
       return d;
     };
 
-    for (const lap of laps) {
-      if (lap.lapNumber !== selectedLap.lapNumber && lap.lapNumber !== bestLap.lapNumber) {
-        arrays.push(computeDelta(lap));
-        series.push({
-          label: `Lap ${lap.lapNumber}`,
-          stroke: "rgba(148, 163, 184, 0.35)",
-          width: 1,
-        });
-      }
-    }
-
-    if (selectedLap.lapNumber !== bestLap.lapNumber) {
+    if (compareReference) {
       arrays.push(computeDelta(selectedLap));
       series.push({
-        label: `Lap ${selectedLap.lapNumber}`,
+        label: compareReference.primaryLabel,
         stroke: "#e11d48",
         width: 2,
       });
+    } else {
+      for (const lap of laps) {
+        if (lap.lapNumber !== selectedLap.lapNumber && lap.lapNumber !== bestLap.lapNumber) {
+          arrays.push(computeDelta(lap));
+          series.push({
+            label: `Lap ${lap.lapNumber}`,
+            stroke: "rgba(148, 163, 184, 0.35)",
+            width: 1,
+          });
+        }
+      }
+
+      if (selectedLap.lapNumber !== bestLap.lapNumber) {
+        arrays.push(computeDelta(selectedLap));
+        series.push({
+          label: `Lap ${selectedLap.lapNumber}`,
+          stroke: "#e11d48",
+          width: 2,
+        });
+      }
     }
 
     const bound = Math.ceil(maxAbs);
@@ -291,12 +365,16 @@ export function TraceCharts({
       deltaSeries: series,
       deltaRange: [-bound, bound] as [number, number],
     };
-  }, [distX, n, laps, selectedLap, bestLap]);
+  }, [distX, n, laps, selectedLap, bestLap, compareReference]);
 
   return (
     <div className="space-y-4">
       <SingleUPlot
-        title="Speed (km/h)"
+        title={
+          compareReference
+            ? `Speed (km/h) · ${compareReference.primaryLabel} (red) vs ${compareReference.referenceLabel} (blue dashed)`
+            : "Speed (km/h)"
+        }
         data={speedData}
         series={speedSeries}
         yRange={[0, 300]}
@@ -308,7 +386,11 @@ export function TraceCharts({
         syncKey="pacelens-traces"
       />
       <SingleUPlot
-        title="Throttle (green) and brake (red)"
+        title={
+          compareReference
+            ? "Throttle & brake (%) · A solid (green/red), B dashed (cyan/orange)"
+            : "Throttle (green) and brake (red)"
+        }
         data={inputsData}
         series={inputsSeries}
         yRange={[0, 100]}
@@ -321,9 +403,11 @@ export function TraceCharts({
       />
       <SingleUPlot
         title={
-          selectedLap.lapNumber === bestLap.lapNumber
-            ? "Time gap to best lap (s) · best lap is the flat zero line"
-            : "Time gap to best lap (s) · selected lap in red, other laps faint"
+          compareReference
+            ? `Time delta (s) · ${compareReference.primaryLabel} minus ${compareReference.referenceLabel} (below 0 = A ahead)`
+            : selectedLap.lapNumber === bestLap.lapNumber
+              ? "Time gap to best lap (s) · best lap is the flat zero line"
+              : "Time gap to best lap (s) · selected lap in red, other laps faint"
         }
         data={deltaData}
         series={deltaSeries}

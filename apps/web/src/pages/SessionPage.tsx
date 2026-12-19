@@ -163,6 +163,7 @@ export function SessionPage() {
           copied={copied}
           onShare={() => void handleShare()}
           onCopyShareUrl={() => void handleCopyShareUrl()}
+          onCompare={() => void navigate("/compare")}
           accountSlot={<AccountMenu />}
           onNewSession={() => {
             clearSession();

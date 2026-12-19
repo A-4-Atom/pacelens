@@ -187,6 +187,7 @@ export function SharedSessionPage() {
           canDelete={canDelete}
           isDeleting={deleteMutation.isPending}
           onDelete={() => deleteMutation.mutate()}
+          onCompare={() => void navigate(`/compare?a=${sessionId}`)}
           accountSlot={<AccountMenu />}
           onNewSession={() => void navigate("/")}
         />

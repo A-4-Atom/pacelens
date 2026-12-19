@@ -148,3 +148,24 @@ test("parses full 20 MB Monza .ld and .ldx files and plays smoothly through slow
   await page.waitForTimeout(600);
   expect(Number(await scrubber.inputValue())).toBeGreaterThan(143);
 });
+
+test("compares two sessions side by side on /compare", async ({ page }) => {
+  await page.goto("http://127.0.0.1:4173/");
+  await page.getByRole("link", { name: "Compare", exact: true }).click();
+  await page.waitForURL("**/compare");
+
+  const sampleButtons = page.getByRole("button", { name: "Load Monza sample" });
+  await expect(sampleButtons).toHaveCount(2);
+  await sampleButtons.first().click();
+  await expect(page.getByText(/monza · NSX GT3 EVO/i).first()).toBeVisible({ timeout: 15_000 });
+  await sampleButtons.first().click();
+
+  await expect(page.getByText("Lap delta (A − B)")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Driving style comparison")).toBeVisible();
+  await expect(page.locator(".uplot")).toHaveCount(3);
+  await expect(page.getByRole("heading", { name: /Corner & braking breakdown/i })).toBeVisible();
+
+  await expect(page.getByText("Session A faster")).toBeVisible();
+  await page.getByRole("button", { name: "Swap A ↔ B" }).click();
+  await expect(page.getByText("Session B faster")).toBeVisible();
+});

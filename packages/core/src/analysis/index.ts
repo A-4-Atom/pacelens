@@ -1,4 +1,5 @@
 export * from "./depth.js";
+export * from "./compare.js";
 
 import { buildDistanceTimeAxis, type SegmentedLap, segmentLaps } from "../laps/index.js";
 import { parseLd } from "../ld/parseLd.js";

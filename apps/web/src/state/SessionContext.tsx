@@ -3,6 +3,15 @@ import type { Session } from "@pacelens/core";
 import { loadSampleTelemetryFiles } from "../sample/sampleSessionFiles.js";
 import type { WorkerRequest, WorkerResponse } from "../worker/telemetry.worker.js";
 
+export interface ParsedTelemetryUpload {
+  session: Session;
+  ldName: string;
+  ldxName: string | null;
+  ldBuffer: ArrayBuffer;
+  ldxBuffer: ArrayBuffer | null;
+  warning: string | null;
+}
+
 export interface SessionState {
   session: Session | null;
   ldName: string;
@@ -12,6 +21,8 @@ export interface SessionState {
   isParsing: boolean;
   error: string | null;
   warning: string | null;
+  parseFiles: (files: FileList | File[]) => Promise<ParsedTelemetryUpload>;
+  parseSample: () => Promise<ParsedTelemetryUpload>;
   loadFileList: (files: FileList | File[]) => Promise<boolean>;
   loadSampleSession: () => Promise<boolean>;
   clearSession: () => void;
@@ -83,44 +94,74 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const loadFileList = useCallback(
-    async (inputFiles: FileList | File[]): Promise<boolean> => {
+  const parseFiles = useCallback(
+    async (inputFiles: FileList | File[]): Promise<ParsedTelemetryUpload> => {
       const files = Array.from(inputFiles);
       const ldFile = files.find((f) => f.name.toLowerCase().endsWith(".ld"));
       const ldxFile = files.find((f) => f.name.toLowerCase().endsWith(".ldx"));
 
       if (!ldFile) {
-        setError("Please drop a MoTeC .ld telemetry file (and optionally its matching .ldx file).");
-        return false;
+        throw new Error(
+          "Please drop a MoTeC .ld telemetry file (and optionally its matching .ldx file).",
+        );
       }
 
+      const [ldBuffer, ldxBuffer] = await Promise.all([
+        ldFile.arrayBuffer(),
+        ldxFile ? ldxFile.arrayBuffer() : Promise.resolve(null),
+      ]);
+      const parsed = await runInWorker(ldBuffer, ldxBuffer);
+      const warnings: string[] = [];
+      if (ldxFile && getTelemetryStem(ldFile.name) !== getTelemetryStem(ldxFile.name)) {
+        warnings.push(
+          `Selected files have different names (${ldFile.name} vs ${ldxFile.name}); verify they belong to the same session.`,
+        );
+      }
+      if (ldxFile && !parsed.meta.hasLdx) {
+        warnings.push(
+          `No valid lap beacons from ${ldxFile.name} matched this .ld recording; approximate yaw-based laps were used instead.`,
+        );
+      }
+
+      return {
+        session: parsed,
+        ldName: ldFile.name,
+        ldxName: parsed.meta.hasLdx ? (ldxFile?.name ?? null) : null,
+        ldBuffer,
+        ldxBuffer,
+        warning: warnings.length > 0 ? warnings.join(" ") : null,
+      };
+    },
+    [runInWorker],
+  );
+
+  const parseSample = useCallback(async (): Promise<ParsedTelemetryUpload> => {
+    const sample = await loadSampleTelemetryFiles();
+    const parsed = await runInWorker(sample.ldBuffer, sample.ldxBuffer);
+    return {
+      session: parsed,
+      ldName: sample.ldName,
+      ldxName: sample.ldxName,
+      ldBuffer: sample.ldBuffer,
+      ldxBuffer: sample.ldxBuffer,
+      warning: null,
+    };
+  }, [runInWorker]);
+
+  const loadFileList = useCallback(
+    async (inputFiles: FileList | File[]): Promise<boolean> => {
       setIsParsing(true);
       setError(null);
       setWarning(null);
 
       try {
-        const [ldBuffer, ldxBuffer] = await Promise.all([
-          ldFile.arrayBuffer(),
-          ldxFile ? ldxFile.arrayBuffer() : Promise.resolve(null),
-        ]);
-        const parsed = await runInWorker(ldBuffer, ldxBuffer);
-        const warnings: string[] = [];
-        if (ldxFile && getTelemetryStem(ldFile.name) !== getTelemetryStem(ldxFile.name)) {
-          warnings.push(
-            `Selected files have different names (${ldFile.name} vs ${ldxFile.name}); verify they belong to the same session.`,
-          );
-        }
-        if (ldxFile && !parsed.meta.hasLdx) {
-          warnings.push(
-            `No valid lap beacons from ${ldxFile.name} matched this .ld recording; approximate yaw-based laps were used instead.`,
-          );
-        }
-        setSession(parsed);
-        setLdName(ldFile.name);
-        setLdxName(parsed.meta.hasLdx ? (ldxFile?.name ?? null) : null);
-        setRawLdBuffer(ldBuffer);
-        setRawLdxBuffer(ldxBuffer);
-        setWarning(warnings.length > 0 ? warnings.join(" ") : null);
+        const result = await parseFiles(inputFiles);
+        setSession(result.session);
+        setLdName(result.ldName);
+        setLdxName(result.ldxName);
+        setRawLdBuffer(result.ldBuffer);
+        setRawLdxBuffer(result.ldxBuffer);
+        setWarning(result.warning);
         return true;
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to parse telemetry files.");
@@ -129,7 +170,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setIsParsing(false);
       }
     },
-    [runInWorker],
+    [parseFiles],
   );
 
   const loadSampleSession = useCallback(async (): Promise<boolean> => {
@@ -137,13 +178,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setError(null);
     setWarning(null);
     try {
-      const sample = await loadSampleTelemetryFiles();
-      const parsed = await runInWorker(sample.ldBuffer, sample.ldxBuffer);
-      setSession(parsed);
-      setLdName(sample.ldName);
-      setLdxName(sample.ldxName);
-      setRawLdBuffer(sample.ldBuffer);
-      setRawLdxBuffer(sample.ldxBuffer);
+      const result = await parseSample();
+      setSession(result.session);
+      setLdName(result.ldName);
+      setLdxName(result.ldxName);
+      setRawLdBuffer(result.ldBuffer);
+      setRawLdxBuffer(result.ldxBuffer);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load sample session.");
@@ -151,7 +191,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsParsing(false);
     }
-  }, [runInWorker]);
+  }, [parseSample]);
 
   const clearSession = useCallback(() => {
     setSession(null);
@@ -174,6 +214,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         isParsing,
         error,
         warning,
+        parseFiles,
+        parseSample,
         loadFileList,
         loadSampleSession,
         clearSession,

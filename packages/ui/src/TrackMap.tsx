@@ -9,6 +9,8 @@ export interface TrackMapProps {
   bestLap: LapTrace;
   cursorIdx: number;
   mode: MapColorMode;
+  compareMode?: boolean;
+  referenceLabel?: string;
 }
 
 function findTimePosition(timeS: Float32Array, targetTimeS: number): number {
@@ -31,7 +33,15 @@ function findTimePosition(timeS: Float32Array, targetTimeS: number): number {
   return span > 0 ? lo + (targetTimeS - tLo) / span : lo;
 }
 
-export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: TrackMapProps) {
+export function TrackMap({
+  track,
+  selectedLap,
+  bestLap,
+  cursorIdx,
+  mode,
+  compareMode = false,
+  referenceLabel = "Best lap ghost",
+}: TrackMapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -90,7 +100,7 @@ export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: Track
       const warnColor = isDark ? "#f2c230" : "#e0a100";
 
       const stepM = track.lengthM / Math.max(1, n - 1);
-      const isBestSelected = selectedLap.lapNumber === bestLap.lapNumber;
+      const isBestSelected = !compareMode && selectedLap.lapNumber === bestLap.lapNumber;
       const segDeltas = new Float32Array(Math.max(0, n - 1));
       if (mode === "delta" && !isBestSelected) {
         for (let i = 0; i < n - 1; i++) {
@@ -163,7 +173,7 @@ export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: Track
       };
 
       const clampedCursor = Math.max(0, Math.min(n - 1, cursorIdx));
-      if (selectedLap.lapNumber !== bestLap.lapNumber) {
+      if (compareMode || selectedLap.lapNumber !== bestLap.lapNumber) {
         const selIdxInt = Math.round(clampedCursor);
         const elapsed = selectedLap.timeS[selIdxInt] ?? 0;
         const bestPos = findTimePosition(bestLap.timeS, elapsed);
@@ -184,7 +194,9 @@ export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: Track
       observer.disconnect();
       mq.removeEventListener("change", draw);
     };
-  }, [track, selectedLap, bestLap, cursorIdx, mode]);
+  }, [track, selectedLap, bestLap, cursorIdx, mode, compareMode]);
+
+  const isBestSelected = !compareMode && selectedLap.lapNumber === bestLap.lapNumber;
 
   return (
     <div>
@@ -194,17 +206,23 @@ export function TrackMap({ track, selectedLap, bestLap, cursorIdx, mode }: Track
           <LegendDot color="#e5262f" label="Braking" />
           <LegendDot color="#1aa34a" label="Full throttle" />
           <LegendDot color="#e0a100" label="Partial / coast" />
-          <LegendDot color="#64748b" label="Best lap ghost" />
+          <LegendDot color="#64748b" label={referenceLabel} />
         </div>
       ) : mode === "delta" ? (
         <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-500 dark:text-slate-400">
-          {selectedLap.lapNumber === bestLap.lapNumber ? (
+          {isBestSelected ? (
             <span>Viewing best lap (0.000 s delta) — pick another lap to compare gain/loss.</span>
           ) : (
             <>
-              <LegendDot color="#1aa34a" label="Gaining vs best" />
+              <LegendDot
+                color="#1aa34a"
+                label={compareMode ? "A faster than B" : "Gaining vs best"}
+              />
               <LegendDot color="#64748b" label="Even" />
-              <LegendDot color="#e5262f" label="Losing vs best" />
+              <LegendDot
+                color="#e5262f"
+                label={compareMode ? "A slower than B" : "Losing vs best"}
+              />
             </>
           )}
         </div>

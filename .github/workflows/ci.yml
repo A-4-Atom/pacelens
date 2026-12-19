@@ -12,8 +12,65 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      infra: ${{ steps.changes.outputs.infra }}
+      api: ${{ steps.changes.outputs.api }}
+      functions: ${{ steps.changes.outputs.functions }}
+      web: ${{ steps.changes.outputs.web }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed deploy targets
+        id: changes
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        run: |
+          set_all() {
+            echo "infra=$1" >> "$GITHUB_OUTPUT"
+            echo "api=$2" >> "$GITHUB_OUTPUT"
+            echo "functions=$3" >> "$GITHUB_OUTPUT"
+            echo "web=$4" >> "$GITHUB_OUTPUT"
+          }
+
+          BEFORE="${{ github.event.before }}"
+          AFTER="${{ github.sha }}"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "Enabling all deploy targets (manual trigger or unavailable base commit)."
+            set_all true true true true
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "$BEFORE" "$AFTER")
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          infra=false
+          api=false
+          functions=false
+          web=false
+
+          if echo "$CHANGED" | grep -qE '^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig\.base\.json)$'; then
+            api=true
+            functions=true
+            web=true
+          fi
+
+          if echo "$CHANGED" | grep -qE '^infra/'; then
+            infra=true
+          fi
+          if echo "$CHANGED" | grep -qE '^(apps/api/|packages/core/)'; then
+            api=true
+          fi
+          if echo "$CHANGED" | grep -qE '^(apps/functions/|packages/core/|infra/modules/functions\.bicep|infra/modules/eventgrid\.bicep|infra/main\.bicep)'; then
+            functions=true
+          fi
+          if echo "$CHANGED" | grep -qE '^(apps/web/|packages/ui/|packages/core/|fixtures/)'; then
+            web=true
+          fi
+
+          echo "Deploy targets -> infra=$infra api=$api functions=$functions web=$web"
+          set_all "$infra" "$api" "$functions" "$web"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -28,7 +85,7 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:browser
       - name: Upload web build artifact (v0.1 fallback)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.changes.outputs.web == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@v4
         with:
           name: web-dist
@@ -37,7 +94,7 @@ jobs:
 
   deploy-infra:
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && vars.AZURE_CLIENT_ID != '' && (needs.check.outputs.infra == 'true' || needs.check.outputs.api == 'true' || needs.check.outputs.functions == 'true' || needs.check.outputs.web == 'true')
     permissions:
       contents: read
       id-token: write
@@ -66,27 +123,37 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Deploy Bicep infrastructure
+      - name: Deploy Bicep infrastructure (or reuse outputs if unchanged)
         id: bicep
         run: |
           RG="${{ vars.AZURE_RESOURCE_GROUP || 'rg-pacelens-prod' }}"
           WEB_ORIGIN="${{ vars.WEB_ORIGIN || 'https://ashy-forest-0d942c800.8.azurestaticapps.net' }}"
-          existing_image=$(az containerapp show -g "$RG" -n ca-pl-prod-api --query "properties.template.containers[0].image" -o tsv 2>/dev/null || true)
-          image_args=()
-          if [ -n "$existing_image" ]; then
-            image_args=(--parameters apiImage="$existing_image")
+          outputs=""
+          if [ "${{ needs.check.outputs.infra }}" != "true" ]; then
+            outputs=$(az deployment group show -g "$RG" -n main --query properties.outputs -o json 2>/dev/null || true)
           fi
-          outputs=$(az deployment group create \
-            --resource-group "$RG" \
-            --template-file infra/main.bicep \
-            --parameters infra/params/prod.bicepparam \
-            --parameters "webOrigins=[\"$WEB_ORIGIN\"]" \
-            --parameters \
-              entraAuthority="${{ vars.ENTRA_AUTHORITY || '' }}" \
-              entraClientId="${{ vars.ENTRA_CLIENT_ID || '' }}" \
-              entraAudience="${{ vars.ENTRA_AUDIENCE || '' }}" \
-            "${image_args[@]}" \
-            --query properties.outputs -o json)
+          if [ -z "$outputs" ] || [ "$outputs" = "null" ]; then
+            echo "Deploying Bicep infrastructure..."
+            existing_image=$(az containerapp show -g "$RG" -n ca-pl-prod-api --query "properties.template.containers[0].image" -o tsv 2>/dev/null || true)
+            image_args=()
+            if [ -n "$existing_image" ]; then
+              image_args=(--parameters apiImage="$existing_image")
+            fi
+            outputs=$(az deployment group create \
+              --name main \
+              --resource-group "$RG" \
+              --template-file infra/main.bicep \
+              --parameters infra/params/prod.bicepparam \
+              --parameters "webOrigins=[\"$WEB_ORIGIN\"]" \
+              --parameters \
+                entraAuthority="${{ vars.ENTRA_AUTHORITY || '' }}" \
+                entraClientId="${{ vars.ENTRA_CLIENT_ID || '' }}" \
+                entraAudience="${{ vars.ENTRA_AUDIENCE || '' }}" \
+              "${image_args[@]}" \
+              --query properties.outputs -o json)
+          else
+            echo "infra/ unchanged; reusing outputs from existing ARM deployment 'main'."
+          fi
           echo "location=$(echo "$outputs" | jq -r .location.value)" >> "$GITHUB_OUTPUT"
           echo "acrName=$(echo "$outputs" | jq -r .acrName.value)" >> "$GITHUB_OUTPUT"
           echo "acrLoginServer=$(echo "$outputs" | jq -r .acrLoginServer.value)" >> "$GITHUB_OUTPUT"
@@ -106,7 +173,7 @@ jobs:
 
   deploy-api:
     needs: [check, deploy-infra]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && vars.AZURE_CLIENT_ID != '' && needs.check.outputs.api == 'true'
     permissions:
       contents: read
       id-token: write
@@ -150,7 +217,7 @@ jobs:
 
   deploy-functions:
     needs: [check, deploy-infra]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && vars.AZURE_CLIENT_ID != '' && needs.check.outputs.functions == 'true'
     permissions:
       contents: read
       id-token: write
@@ -221,7 +288,7 @@ jobs:
 
   deploy-web:
     needs: [check, deploy-infra]
-    if: always() && needs.check.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.deploy-infra.result == 'success' || needs.deploy-infra.result == 'skipped')
+    if: always() && needs.check.result == 'success' && needs.check.outputs.web == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.deploy-infra.result == 'success' || needs.deploy-infra.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -258,8 +325,8 @@ jobs:
           skip_app_build: true
 
   smoke-test:
-    needs: [deploy-infra, deploy-api, deploy-functions, deploy-web]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    needs: [check, deploy-infra, deploy-api, deploy-functions, deploy-web]
+    if: always() && needs.check.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && vars.AZURE_CLIENT_ID != '' && (needs.check.outputs.infra == 'true' || needs.check.outputs.api == 'true' || needs.check.outputs.functions == 'true') && needs.deploy-infra.result == 'success' && (needs.deploy-api.result == 'success' || needs.deploy-api.result == 'skipped') && (needs.deploy-functions.result == 'success' || needs.deploy-functions.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

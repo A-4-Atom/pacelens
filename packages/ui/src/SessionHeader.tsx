@@ -8,6 +8,7 @@ export interface SessionHeaderProps {
   ldName: string;
   ldxName: string | null;
   onNewSession: () => void;
+  onCompare?: () => void;
   shareAvailable?: boolean;
   shareStatus?: ShareStatus;
   shareUrl?: string | null;
@@ -38,6 +39,7 @@ export function SessionHeader({
   ldName,
   ldxName,
   onNewSession,
+  onCompare,
   shareAvailable = false,
   shareStatus = "idle",
   shareUrl = null,
@@ -145,6 +147,15 @@ export function SessionHeader({
             </button>
           )}
 
+          {onCompare && (
+            <button
+              type="button"
+              onClick={onCompare}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+            >
+              Compare
+            </button>
+          )}
           <button
             type="button"
             onClick={onNewSession}

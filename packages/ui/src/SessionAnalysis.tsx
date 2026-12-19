@@ -271,3 +271,93 @@ export function CornerComparisonTable({
     </div>
   );
 }
+
+export function StyleComparisonCard({
+  styleA,
+  styleB,
+  labelA,
+  labelB,
+}: {
+  styleA: LapDrivingStyle;
+  styleB: LapDrivingStyle;
+  labelA: string;
+  labelB: string;
+}) {
+  const rows = [
+    {
+      label: "Full throttle",
+      a: `${styleA.fullThrottlePct.toFixed(1)}%`,
+      b: `${styleB.fullThrottlePct.toFixed(1)}%`,
+      diff: styleA.fullThrottlePct - styleB.fullThrottlePct,
+      unit: "%",
+    },
+    {
+      label: "Braking",
+      a: `${styleA.brakingPct.toFixed(1)}%`,
+      b: `${styleB.brakingPct.toFixed(1)}%`,
+      diff: styleA.brakingPct - styleB.brakingPct,
+      unit: "%",
+    },
+    {
+      label: "Coasting",
+      a: `${styleA.coastingPct.toFixed(1)}%`,
+      b: `${styleB.coastingPct.toFixed(1)}%`,
+      diff: styleA.coastingPct - styleB.coastingPct,
+      unit: "%",
+    },
+    {
+      label: "Trail braking",
+      a: `${styleA.trailBrakingPct.toFixed(1)}%`,
+      b: `${styleB.trailBrakingPct.toFixed(1)}%`,
+      diff: styleA.trailBrakingPct - styleB.trailBrakingPct,
+      unit: "%",
+    },
+    {
+      label: "Peak lateral G",
+      a: `${styleA.maxLatG.toFixed(2)} g`,
+      b: `${styleB.maxLatG.toFixed(2)} g`,
+      diff: styleA.maxLatG - styleB.maxLatG,
+      unit: " g",
+    },
+    {
+      label: "Peak decel G",
+      a: `${styleA.maxBrakeG.toFixed(2)} g`,
+      b: `${styleB.maxBrakeG.toFixed(2)} g`,
+      diff: styleA.maxBrakeG - styleB.maxBrakeG,
+      unit: " g",
+    },
+  ];
+
+  return (
+    <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        Driving style comparison
+      </h2>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-sm tabular-nums">
+          <thead>
+            <tr className="text-left text-xs font-semibold text-slate-500 dark:text-slate-400">
+              <th className="px-2 py-1.5">Metric</th>
+              <th className="px-2 py-1.5 text-red-600 dark:text-red-400">{labelA}</th>
+              <th className="px-2 py-1.5 text-sky-600 dark:text-sky-400">{labelB}</th>
+              <th className="px-2 py-1.5 text-right">A − B</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.label} className="border-t border-slate-200 dark:border-slate-800">
+                <td className="px-2 py-2 font-medium">{r.label}</td>
+                <td className="px-2 py-2">{r.a}</td>
+                <td className="px-2 py-2">{r.b}</td>
+                <td className="px-2 py-2 text-right text-slate-600 dark:text-slate-300">
+                  {r.diff > 0 ? `+${r.diff.toFixed(1)}` : r.diff.toFixed(1)}
+                  {r.unit}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "./auth/AuthContext.js";
+import { ComparePage } from "./pages/ComparePage.js";
 import { GuidePage } from "./pages/GuidePage.js";
 import { HomePage } from "./pages/HomePage.js";
 import { LoginPage } from "./pages/LoginPage.js";
@@ -29,6 +30,7 @@ export function App() {
             <Routes>
               <Route path="/" element={<HomePage />} />
               <Route path="/session" element={<SessionPage />} />
+              <Route path="/compare" element={<ComparePage />} />
               <Route path="/s/:id" element={<SharedSessionPage />} />
               <Route path="/sessions" element={<SessionsPage />} />
               <Route path="/profile" element={<ProfilePage />} />
